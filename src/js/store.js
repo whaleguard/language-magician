@@ -30,13 +30,6 @@
         const RN = /\uC6B0\uC7AC|\u5B87\u5BB0/g; ['audit', 'quality', 'reports'].forEach((k) => (d[k] || []).forEach((x) => Object.keys(x).forEach((f) => { if (typeof x[f] === 'string') x[f] = x[f].replace(RN, '\uC11C\uC900'); })));
         Object.values(d.users || {}).forEach((u) => { (u.contacts || []).forEach((c) => { if (['\uC6B0\uC7AC', '\u5B87\u5BB0', '\u30A6\u30B8\u30A7', 'Woojae'].includes(c.nickname)) c.nickname = '\uC11C\uC900'; }); if (u.nickname && /\uC6B0\uC7AC|\uC9C4\uC6B0\uC7AC/.test(u.nickname)) u.nickname = u.type === 'guest' ? u.nickname : 'Member'; });
         (d.orgs || []).forEach((g) => { if (g.demo && g.id !== 'o_demo') { const old = g.id; g.id = 'o_demo'; (d.teams || []).forEach((t) => { if (t.orgId === old) t.orgId = 'o_demo'; }); } });
-        // 실운영 전환: 과거 설치분에 남아있는 데모·테스트 계정/팀/거래처 제거 (personal1·business1·company1·leader1·agent1 등)
-        if (d.users) Object.keys(d.users).forEach((k) => { if (d.users[k] && d.users[k].demo) delete d.users[k]; });
-        d.teams = (d.teams || []).filter((t) => !t.demo);
-        d.orgs = (d.orgs || []).filter((g) => !g.demo);
-        d.staff = (d.staff || []).filter((s) => !s.demo);
-        d.notices = (d.notices || []).filter((n) => !n.demo);
-        d.reports = (d.reports || []).filter((r) => !r.demo);
         return d;
       }
     } catch (e) { /* 손상된 데이터는 새로 시작 */ }
@@ -113,7 +106,6 @@
     }
     u.loginId = String(loginId).trim().toLowerCase(); u.pin = String(pin).trim(); u.srv = true;
     if (u.type === 'guest') { u.type = 'member'; if (/^Guest /.test(u.nickname)) u.nickname = u.loginId; }
-    try { Sync.credSave({ t: 'login', loginId: u.loginId, pin: u.pin }); Sync._tok = null; Sync._tokExp = 0; } catch (e) { /* */ }
     save(); return u;
   }
   /* ---------- 상담 넘기기 (팀장·회사·관리자) ---------- */
@@ -307,7 +299,7 @@
     if (reason === 'logout') a.logoutAt = Date.now();
     persist();
   }
-  function logout() { attEnd('logout'); db.currentUserId = null; try { Sync.tokClear(); } catch (e) { /* */ } save({ noSync: true }); }
+  function logout() { attEnd('logout'); db.currentUserId = null; save({ noSync: true }); }
 
   /* ---------- 연락처 ---------- */
   function addContact(c) {
@@ -442,8 +434,7 @@
   };
   function planOf(u) { return (u && u.plan) || 'free'; }
   function can(feature, u) { u = u || me(); const f = FEATURES[feature]; return !f || f.includes(planOf(u)); }
-  function LMLIVE() { return true; } // 실운영 고정: 데모·테스트 계정 시딩 영구 비활성화
-  function ensureTeamArrays() { db.dupdec = db.dupdec || []; db.custs = db.custs || []; db.binds = db.binds || []; db.teams = db.teams || []; db.notices = db.notices || []; db.orgs = db.orgs || []; db.staff = db.staff || []; if (!LMLIVE() && !db.staff.some((x) => x.demo)) { db.staff.push({ id: uid('s_'), type: 'personal', name: '일반고객 담당', loginId: 'personal1', pin: '1234', demo: true }, { id: uid('s_'), type: 'business', name: '기업고객 담당', loginId: 'business1', pin: '1234', demo: true }); } }
+  function ensureTeamArrays() { db.dupdec = db.dupdec || []; db.custs = db.custs || []; db.binds = db.binds || []; db.teams = db.teams || []; db.notices = db.notices || []; db.orgs = db.orgs || []; db.staff = db.staff || []; if (!db.staff.some((x) => x.demo)) { db.staff.push({ id: uid('s_'), type: 'personal', name: '일반고객 담당', loginId: 'personal1', pin: '1234', demo: true }, { id: uid('s_'), type: 'business', name: '기업고객 담당', loginId: 'business1', pin: '1234', demo: true }); } }
   // 본사 관리자 계정: personal(일반고객 관리자) | business(기업고객 관리자). 최종 관리자는 admin 계정
   function staff() { ensureTeamArrays(); return db.staff; }
   function staffById(id) { return staff().find((x) => x.id === id); }
@@ -589,7 +580,6 @@
 
   /* ---------- 관리자 데모 회원 (서버 미연결 시 CRM 화면 확인용) ---------- */
   function ensureDemoMembers() {
-    if (LMLIVE()) return;
     if (Object.values(db.users).some((u) => u.demo)) {
       // 예전 데모 회원에 AI 사용 기록이 없으면 채움
       Object.values(db.users).filter((u) => u.demo && !u.aiUsage).forEach((u, i) => { u.aiUsage = []; const model = i % 2 ? 'claude-haiku-5-5' : 'gpt-4o-mini'; if (u.type === 'member') for (let dday = 0; dday < 30; dday++) for (let k = 0; k < (i * 7 + dday * 3) % 9; k++) u.aiUsage.push({ provider: model.startsWith('gpt') ? 'openai' : 'anthropic', model, in: 700 + ((k * 131 + i * 17) % 900), out: 180 + ((k * 71) % 400), ts: Date.now() - dday * 86400000 - k * 1800000 }); });
@@ -767,31 +757,8 @@
     DEF: { url: 'https://eqsswegpkkyiargzggug.supabase.co', key: 'sb_publishable_5uTiEe3t4tbkbHyvWZfaig_0PIAmMJt' },
     cfg() { let c = {}; try { c = JSON.parse(localStorage.getItem('lm_sync') || '{}'); } catch (e) { c = {}; } if (c.off) return {}; return c.url && c.key ? c : this.DEF; },
     enabled() { const c = this.cfg(); return !!(c.url && c.key) && typeof fetch === 'function'; },
-    headers() { const c = this.cfg(); const h = { apikey: c.key, Authorization: 'Bearer ' + c.key, 'Content-Type': 'application/json' }; if (this._tok) h['x-lm-token'] = this._tok; return h; },
-    base() { return this.cfg().url.replace(/\/$/, '') + '/functions/v1/lmdb/lm_kv'; },
-    fnBase() { return this.cfg().url.replace(/\/$/, '') + '/functions/v1/lmdb'; },
-    // ---- 서버 게이트웨이 인증 토큰 (로그인/게스트로 발급, 만료 시 저장된 자격으로 자동 재발급) ----
-    tokLoad() { if (this._tok === undefined) { try { const t = JSON.parse(localStorage.getItem('lm_tok') || 'null'); this._tok = (t && t.tok) || null; this._tokExp = (t && t.exp) || 0; } catch (e) { this._tok = null; } } return this._tok; },
-    tokSave(tok) { this._tok = tok; let exp = 0; try { exp = JSON.parse(decodeURIComponent(escape(atob(tok.split('.')[0])))).exp || 0; } catch (e) { /* */ } this._tokExp = exp; try { localStorage.setItem('lm_tok', JSON.stringify({ tok, exp })); } catch (e) { /* */ } },
-    tokClear() { this._tok = null; this._tokExp = 0; try { localStorage.removeItem('lm_tok'); localStorage.removeItem('lm_cred'); } catch (e) { /* */ } },
-    credSave(c) { try { localStorage.setItem('lm_cred', JSON.stringify(c)); } catch (e) { /* */ } },
-    credLoad() { try { return JSON.parse(localStorage.getItem('lm_cred') || 'null'); } catch (e) { return null; } },
-    async authLogin(loginId, pin) { const r = await fetch(this.fnBase() + '/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ loginId, pin }) }); const j = await r.json(); if (j && j.ok && j.token) { this.tokSave(j.token); this.credSave({ t: 'login', loginId: loginId, pin: pin }); } return j; },
-    async authAdmin(pin) { const r = await fetch(this.fnBase() + '/adminLogin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) }); const j = await r.json(); if (j && j.ok && j.token) { this.tokSave(j.token); this.credSave({ t: 'admin', pin: pin }); } return j; },
-    async authGuestToken(gid, saveCred) { try { const r = await fetch(this.fnBase() + '/guest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gid: gid || 'G' }) }); const j = await r.json(); if (j && j.ok && j.token) { this.tokSave(j.token); if (saveCred) this.credSave({ t: 'guest', gid: gid || 'G' }); } return j; } catch (e) { return null; } },
-    async authGuest(gid) { return this.authGuestToken(gid, true); },
-    async ensureToken() {
-      this.tokLoad();
-      if (this._tok && this._tokExp && this._tokExp > Date.now() + 60000) return this._tok;
-      const c = this.credLoad();
-      const gid = (typeof db !== 'undefined' && db && db.currentUserId) || (c && c.gid) || 'G';
-      try {
-        if (c && c.t === 'login') { const j = await this.authLogin(c.loginId, c.pin); if (!(j && j.ok)) await this.authGuestToken(gid, false); }
-        else if (c && c.t === 'admin') { const j = await this.authAdmin(c.pin); if (!(j && j.ok)) await this.authGuestToken(gid, false); }
-        else { await this.authGuestToken(gid, true); }
-      } catch (e) { /* 오프라인이면 다음 기회에 */ }
-      return this._tok;
-    },
+    headers() { const c = this.cfg(); return { apikey: c.key, Authorization: 'Bearer ' + c.key, 'Content-Type': 'application/json' }; },
+    base() { return this.cfg().url.replace(/\/$/, '') + '/rest/v1/lm_kv'; },
     sig(o) { const str = JSON.stringify(o); let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return h + ':' + str.length; },
     hs() { if (!this._hs) { try { this._hs = JSON.parse(localStorage.getItem('lm_sync_h') || '{}'); } catch (e) { this._hs = {}; } } return this._hs; },
     saveHs() { try { localStorage.setItem('lm_sync_h', JSON.stringify(this.hs())); } catch (e) { /* noop */ } },
@@ -801,7 +768,6 @@
     async flush() {
       if (!this.enabled() || viewAs || this._busy) return; this._busy = true;
       try {
-        await this.ensureToken();
         try { refreshCusts(); } catch (e) { /* noop */ }
         const hs = this.hs(); const rows = []; const now = Date.now();
         const add = (k, obj) => { const sg = this.sig(obj); if (hs[k] !== sg) { rows.push({ key: k, data: obj, sg }); } };
@@ -838,7 +804,6 @@
     // 서버 → 이 기기. 관리자 화면이면 회원 전체, 아니면 내 계정만
     async pull() {
       if (!this.enabled() || viewAs) return 0;
-      await this.ensureToken();
       const adminCtx = this.isAdminCtx(); const meId = db.currentUserId; const ck = adminCtx ? '_sinceA' : ('_sinceM' + (meId || '')); const since = this[ck] || '';
       let q = '?select=key,data,updated_at&order=updated_at.asc&limit=1000';
       if (since) q += '&updated_at=gt.' + encodeURIComponent(since);
@@ -865,9 +830,7 @@
           const locSig = loc ? this.sig(loc) : ''; const remSig = this.sig(d);
           if (locSig === remSig) { hs[row.key] = remSig; return; }
           const localDirty = loc && hs[row.key] && hs[row.key] !== locSig;
-          const rT0 = (d.updatedAt || d.readAt || d.ts || 0), lT0 = loc ? (loc.updatedAt || loc.readAt || loc.ts || 0) : 0;
-          // 더 최신인 것만 반영: 오래된 원격이 최신 로컬을 덮어쓰지 않게(다른 탭·기기 되돌림 방지)
-          if (!loc || rT0 > lT0 || (rT0 === lT0 && !localDirty)) { if (i >= 0) db[col][i] = d; else db[col].push(d); hs[row.key] = remSig; changed++; }
+          if (!loc || !localDirty || (d.updatedAt || d.readAt || d.ts || 0) >= (loc.updatedAt || loc.readAt || loc.ts || 0)) { if (i >= 0) db[col][i] = d; else db[col].push(d); hs[row.key] = remSig; changed++; }
           return;
         }
         if (kind === 'user') {
@@ -876,9 +839,7 @@
           const loc = db.users[id]; const remSig = this.sig(d);
           if (loc && this.sig(loc) === remSig) { hs[row.key] = remSig; return; }
           const localDirty = loc && hs[row.key] && hs[row.key] !== this.sig(loc);
-          const rTu = (d.updatedAt || 0), lTu = loc ? (loc.updatedAt || 0) : 0;
-          // 더 최신인 것만 반영: 오래된 원격이 최신 로컬을 덮어쓰지 않게(언어 등 되돌림 방지)
-          if (!loc || rTu > lTu || (rTu === lTu && !localDirty)) { db.users[id] = d; stripMoved(d); hs[row.key] = remSig; changed++; }
+          if (!loc || !localDirty || (d.updatedAt || 0) >= (loc.updatedAt || 0)) { db.users[id] = d; stripMoved(d); hs[row.key] = remSig; changed++; }
         }
       });
       try { if (meId && db.users[meId]) { if (stripMoved(db.users[meId])) changed++; if (applyHandoffs(db.users[meId])) changed++; } } catch (e) { /* noop */ }
@@ -895,10 +856,11 @@
     // 상담원 로그인: 서버에서 아이디로 계정 찾기
     async findAgent(loginId, pin) {
       if (!this.enabled()) return null;
-      // 서버 게이트웨이에서 검증(핀은 서버에서만 대조, 응답엔 핀 없음)
-      const j = await this.authLogin(loginId, pin);
-      if (j && j.ok && j.data) return j.data;
-      return (j && j.error === 'badpin') ? 'badpin' : null;
+      const id = normId(loginId);
+      const r = await fetch(this.base() + '?select=data&key=like.user:*&data->>loginId=eq.' + encodeURIComponent(id), { headers: this.headers() });
+      if (!r.ok) throw new Error('server ' + r.status);
+      const j = await r.json(); const u = j.map((x) => x.data).find((x) => String(x.pin).trim() === String(pin || '').trim());
+      return u || (j.length ? 'badpin' : null);
     },
     async findAccount(loginId) {
       // 팀장·거래처 아이디가 서버에 있는지 (다른 PC에서 만든 계정을 바로 받기)
@@ -913,13 +875,12 @@
     },
     async remove(key) {
       if (!this.enabled()) return false;
-      await this.ensureToken();
       try { const r = await fetch(this.base() + '?key=eq.' + encodeURIComponent(key), { method: 'DELETE', headers: this.headers() }); return r.ok; } catch (e) { return false; }
     },
     async upsert(key, data) {
       if (!this.enabled()) return false;
-      await this.ensureToken();
-      const r = await fetch(this.base(), {
+      const c = this.cfg();
+      const r = await fetch(c.url.replace(/\/$/, '') + '/rest/v1/lm_kv', {
         method: 'POST',
         headers: Object.assign(this.headers(), { Prefer: 'resolution=merge-duplicates,return=minimal' }),
         body: JSON.stringify([{ key, data, updated_at: new Date().toISOString() }]),
@@ -940,15 +901,15 @@
     },
     async pullAll() {
       if (!this.enabled()) return null;
-      await this.ensureToken();
-      const r = await fetch(this.base() + '?select=key,data,updated_at', { headers: this.headers() });
+      const c = this.cfg();
+      const r = await fetch(c.url.replace(/\/$/, '') + '/rest/v1/lm_kv?select=key,data,updated_at', { headers: this.headers() });
       if (!r.ok) throw new Error('sync-' + r.status);
       return r.json();
     },
     async fetchMyStatus() {
       const u = me(); if (!u || !this.enabled()) return null;
-      await this.ensureToken();
-      const r = await fetch(this.base() + '?select=data&key=eq.' + encodeURIComponent('ban:' + u.id), { headers: this.headers() });
+      const c = this.cfg();
+      const r = await fetch(c.url.replace(/\/$/, '') + '/rest/v1/lm_kv?select=data&key=eq.' + encodeURIComponent('ban:' + u.id), { headers: this.headers() });
       if (!r.ok) return null;
       const j = await r.json();
       return j[0] ? j[0].data : null;
