@@ -790,14 +790,14 @@
     hqf.addEventListener('submit', async (e) => {
       e.preventDefault(); const h = readHq(); const msg = document.getElementById('hq-msg');
       if (Store.Sync.enabled()) {
-        if (h.key) { msg.textContent = '서버 금고에 키 저장 중…'; try { const r = await fetch(Store.Sync.cfg().url.replace(/\/$/, '') + '/rest/v1/rpc/lm_set_secret', { method: 'POST', headers: Store.Sync.headers(), body: JSON.stringify({ p_name: h.provider === 'anthropic' ? 'anthropic' : 'openai', p_value: h.key }) }); if (!r.ok) throw new Error('서버 ' + r.status); } catch (x) { msg.textContent = '✗ 키 저장 실패: ' + (x.message || x); return; } }
+        if (h.key) { msg.textContent = '서버 금고에 키 저장 중…'; try { const r = await fetch(Store.Sync.cfg().url.replace(/\/$/, '') + '/functions/v1/lmdb/rpc/lm_set_secret', { method: 'POST', headers: Store.Sync.headers(), body: JSON.stringify({ p_name: h.provider === 'anthropic' ? 'anthropic' : 'openai', p_value: h.key }) }); if (!r.ok) throw new Error('서버 ' + r.status); } catch (x) { msg.textContent = '✗ 키 저장 실패: ' + (x.message || x); return; } }
         if (!h.proxy) h.proxy = (Store.Sync.DEF.url || location.origin) + '/ai';
         h.key = '';
       }
       localStorage.setItem('lm_hq_ai', JSON.stringify(Object.assign(h, { updatedAt: Date.now() }))); Store.Sync.schedule(); Store.audit({ action: 'settings', target: '-', reason: '본사 AI 연결 변경' + (Store.Sync.enabled() ? ' (키는 서버 금고)' : '') }); LM.toast('저장했습니다 · 모든 PC에 적용됩니다'); settings();
     });
     // 서버 금고 상태 표시
-    (async () => { const el = document.getElementById('hq-vault'); if (!el || !Store.Sync.enabled()) return; try { const r = await fetch(Store.Sync.cfg().url.replace(/\/$/, '') + '/rest/v1/rpc/lm_secret_status', { method: 'POST', headers: Store.Sync.headers(), body: '{}' }); const j = await r.json(); const f = (k, n) => (j[k] ? `<span class="badge">✓ ${n} 키 ····${esc(j[k].tail)}</span>` : `<span class="badge gray">${n} 키 없음</span>`); el.innerHTML = '서버 금고: ' + f('openai', 'OpenAI') + ' ' + f('anthropic', 'Claude'); } catch (x) { el.textContent = '서버 금고 확인 실패'; } })();
+    (async () => { const el = document.getElementById('hq-vault'); if (!el || !Store.Sync.enabled()) return; try { const r = await fetch(Store.Sync.cfg().url.replace(/\/$/, '') + '/functions/v1/lmdb/rpc/lm_secret_status', { method: 'POST', headers: Store.Sync.headers(), body: '{}' }); const j = await r.json(); const f = (k, n) => (j[k] ? `<span class="badge">✓ ${n} 키 ····${esc(j[k].tail)}</span>` : `<span class="badge gray">${n} 키 없음</span>`); el.innerHTML = '서버 금고: ' + f('openai', 'OpenAI') + ' ' + f('anthropic', 'Claude'); } catch (x) { el.textContent = '서버 금고 확인 실패'; } })();
     { const hd = document.getElementById('hq-def'); if (hd) hd.addEventListener('click', () => { hqf.querySelector('[name=proxy]').value = (Store.Sync.DEF.url || location.origin) + '/ai'; }); }
     { const ol = document.getElementById('ops-live'); if (ol) ol.addEventListener('click', () => { const nx = { live: !isLive(), updatedAt: Date.now() }; localStorage.setItem('lm_ops', JSON.stringify(nx)); Store.Sync.schedule(); Store.audit({ action: 'settings', target: '-', reason: nx.live ? '실운영 모드 켬' : '실운영 모드 끔' }); LM.toast(nx.live ? '실운영 모드: DB 실제 데이터만 표시' : '데모 표시로 되돌렸습니다'); settings(); }); }
     document.getElementById('hq-test').addEventListener('click', async () => { const prev = localStorage.getItem('lm_hq_ai'); localStorage.setItem('lm_hq_ai', JSON.stringify(readHq())); const m = document.getElementById('hq-msg'); m.textContent = '테스트 중…'; try { const out = await Engine.callLLM('Reply with one word.', 'Say OK', false); m.textContent = '✓ 연결됨: ' + String(out).slice(0, 40); } catch (x) { m.textContent = '✗ 실패: ' + (x.message || x); if (prev) localStorage.setItem('lm_hq_ai', prev); else localStorage.removeItem('lm_hq_ai'); } });
@@ -839,7 +839,7 @@
   function aiTopups() { try { return JSON.parse(localStorage.getItem('lm_ai_topup') || '[]'); } catch (e) { return []; } }
   function saveTopups(list) {
     try { localStorage.setItem('lm_ai_topup', JSON.stringify(list)); } catch (e) { /* noop */ }
-    try { const c = Store.Sync.cfg(); if (c && c.url && c.key) fetch(c.url.replace(/\/$/, '') + '/rest/v1/lm_kv', { method: 'POST', headers: Object.assign(Store.Sync.headers(), { Prefer: 'resolution=merge-duplicates,return=minimal' }), body: JSON.stringify([{ key: 'cfg:topup', data: { list: list, updatedAt: Date.now() } }]) }).catch(() => {}); } catch (e) { /* noop */ }
+    try { const c = Store.Sync.cfg(); if (c && c.url && c.key) fetch(c.url.replace(/\/$/, '') + '/functions/v1/lmdb/lm_kv', { method: 'POST', headers: Object.assign(Store.Sync.headers(), { Prefer: 'resolution=merge-duplicates,return=minimal' }), body: JSON.stringify([{ key: 'cfg:topup', data: { list: list, updatedAt: Date.now() } }]) }).catch(() => {}); } catch (e) { /* noop */ }
   }
   function aiUsagePage(r) {
     const P = prices();
@@ -923,7 +923,7 @@
     const f = document.getElementById('price-form');
     if (f) f.addEventListener('submit', (e) => { e.preventDefault(); const fd = new FormData(f); const out = {}; for (const [k, v] of fd.entries()) { if (k === 'fx') { localStorage.setItem('lm_fx', String(Number(v) || 1400)); continue; } const [m, io] = k.split('|'); out[m] = out[m] || [0, 0]; out[m][io === 'in' ? 0 : 1] = Number(v) || 0; } localStorage.setItem('lm_ai_prices', JSON.stringify(out)); aiUsagePage(r); });
     document.querySelectorAll('[data-crm]').forEach((tr) => tr.addEventListener('click', () => { location.hash = '#/admin/users?u=' + encodeURIComponent(tr.dataset.crm); }));
-    (async () => { try { const c = Store.Sync.cfg(); if (!c || !c.url || !c.key) return; if (aiTopups().length) return; const rr = await fetch(c.url.replace(/\/$/, '') + '/rest/v1/lm_kv?key=eq.cfg:topup&select=data', { headers: Store.Sync.headers() }); const js = await rr.json(); if (js && js[0] && js[0].data && Array.isArray(js[0].data.list) && js[0].data.list.length) { localStorage.setItem('lm_ai_topup', JSON.stringify(js[0].data.list)); aiUsagePage(r); } } catch (e) { /* noop */ } })();
+    (async () => { try { const c = Store.Sync.cfg(); if (!c || !c.url || !c.key) return; if (aiTopups().length) return; const rr = await fetch(c.url.replace(/\/$/, '') + '/functions/v1/lmdb/lm_kv?key=eq.cfg:topup&select=data', { headers: Store.Sync.headers() }); const js = await rr.json(); if (js && js[0] && js[0].data && Array.isArray(js[0].data.list) && js[0].data.list.length) { localStorage.setItem('lm_ai_topup', JSON.stringify(js[0].data.list)); aiUsagePage(r); } } catch (e) { /* noop */ } })();
   }
   /* ---------- 메시지: 관리자·팀장 → 회원(상담원) 지시·경고, 회원 언어로 자동 번역 ---------- */
   const KIND = { instruction: ['지시', 'info'], notice: ['공지', 'neutral'], warning: ['경고', 'attention'], reply: ['답장', 'good'] };

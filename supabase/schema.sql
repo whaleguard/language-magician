@@ -26,3 +26,11 @@ alter table public.lm_secret enable row level security;
 revoke all on public.lm_secret from anon, authenticated;
 grant select, insert, update, delete on public.lm_secret to service_role;
 -- lm_set_secret(p_name, p_value), lm_secret_status() : security definer 함수 (적용됨)
+
+-- ============================================================
+-- 보안 잠금 (게이트웨이 lmdb 함수 배포·검증 후 실행) : anon 직접접근 차단
+-- 이 함수(service_role)만 DB 접근. 클라이언트는 /functions/v1/lmdb 경유.
+grant all on public.lm_kv to service_role;
+revoke all on public.lm_kv from anon, authenticated;
+drop policy if exists lm_kv_rw on public.lm_kv;
+-- (lm_secret 은 이미 service_role 전용)
