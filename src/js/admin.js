@@ -105,51 +105,53 @@
   /* ---------- 로그인 ---------- */
   function login() {
     $app.innerHTML = `<div class="screen admin" lang="ko"><div class="content stack-lg login-wrap admin-login">
-      ${window.LMTestPanel ? window.LMTestPanel('ko') : ''}
       <div class="login-main"><span class="brand"><img class="brand-img" src="assets/lm-mark.png" alt="LM">상담매직 운영</span>
-      <form class="card stack" id="al"><h1>관리자 로그인</h1><p class="small muted">아이디와 비밀번호를 입력하세요. 모든 대화 열람은 감사로그에 기록됩니다.</p>
-        <label class="stack-xs"><span class="label">아이디</span><input class="field" name="id" value="admin" autocomplete="username"></label>
+      <form class="card stack" id="al"><h1>관리자·팀장 로그인</h1><p class="small muted">관리자·거래처·팀장 아이디로 로그인하세요. 모든 대화 열람은 감사로그에 기록됩니다.</p>
+        <label class="stack-xs"><span class="label">아이디</span><input class="field" name="id" value="" autocomplete="username" autocapitalize="off"></label>
         <label class="stack-xs"><span class="label">비밀번호</span><input class="field" name="pin" type="password" autocomplete="current-password" value=""></label>
         <button class="btn full" type="submit">로그인</button>
-        <p class="tiny muted">상담원은 <a class="link" href="#/agent">상담원 로그인</a> · 테스트 버전 · 최종 admin · 일반고객 personal1 · 기업고객 business1 · 거래처 company1 · 팀장 leader1 (비밀번호 모두 1234)</p>
-      </form><a class="link" href="#/home">← 앱으로</a></div></div></div>`;
-    if (window.LMApplyTest) window.LMApplyTest('admin', 'al');
+        <p class="tiny muted">상담원은 <a class="link" href="#/agent">상담원 로그인</a>으로 들어오세요.</p>
+      </form><a class="link" href="#/agent">← 상담원 로그인</a></div></div></div>`;
     document.getElementById('al').addEventListener('submit', async (e) => {
       e.preventDefault(); Store.reload(); const f = new FormData(e.target);
       // 이 기기에 없는 아이디면 공용 서버에서 받아온 뒤 다시 확인 (다른 PC에서 만든 팀장·거래처)
       if (!Store.whoHasId(f.get('id')) && Store.Sync.enabled()) { const bt = e.target.querySelector('button[type=submit]'); bt.disabled = true; bt.textContent = '서버 확인 중…'; try { await Store.Sync.pull(); } catch (x) { /* noop */ } bt.disabled = false; bt.textContent = '로그인'; }
       Store.ensureDemoMembers();
-      const sf = Store.staffLogin(f.get('id'), f.get('pin'));
-      if (sf) {
-        Store.db.admin.operator = (sf.type === 'business' ? '기업고객 관리자 ' : '일반고객 관리자 ') + (sf.name || sf.loginId) + ' (' + sf.loginId + ')'; Store.db.admin.orgId = ''; Store.persist();
-        authed = true; sessionStorage.setItem('lm_admin_ok', '1'); sessionStorage.setItem('lm_admin_role', 'hq:' + sf.id);
-        Store.audit({ action: 'login', target: sf.id, reason: (sf.type === 'business' ? '기업고객' : '일반고객') + ' 관리자 로그인' });
-        location.hash = '#/admin/dashboard'; return;
+      const id = Store.normId(f.get('id')); const pin = String(f.get('pin') || '').trim();
+      const adminId = String(Store.db.admin.loginId || 'admin').toLowerCase();
+      // 관리자(로컬 PIN) → 서버 admin 토큰도 발급 (모니터링용 전체열람)
+      if (id === adminId) {
+        let aok = false; if (Store.Sync.enabled()) { try { const aj = await Store.Sync.authAdmin(pin); aok = !!(aj && aj.ok); } catch (x) { /* noop */ } }
+        if (!aok && pin === String(Store.db.admin.pin).trim()) aok = true; // 오프라인 폴백
+        if (aok) {
+          if (pin) Store.db.admin.pin = pin; // 로컬 PIN도 서버와 일치시킴
+          Store.db.admin.operator = 'admin'; Store.db.admin.orgId = ''; Store.persist(); sessionStorage.setItem('lm_admin_role', 'admin');
+          authed = true; sessionStorage.setItem('lm_admin_ok', '1'); Store.ensureDemoMembers();
+          Store.audit({ action: 'login', target: '-', reason: '관리자 로그인' });
+          try { await Store.Sync.pull(); } catch (x) { /* noop */ }
+          location.hash = '#/admin/dashboard'; return;
+        }
       }
-      const og = Store.orgLogin(f.get('id'), f.get('pin'));
-      if (og) {
-        Store.db.admin.operator = '기업관리자 ' + (og.adminName || og.loginId) + ' (' + og.loginId + ')'; Store.db.admin.orgId = og.id; Store.persist();
-        authed = true; sessionStorage.setItem('lm_admin_ok', '1'); sessionStorage.setItem('lm_admin_role', 'org:' + og.id);
-        Store.audit({ action: 'login', target: og.id, reason: '기업 관리자 로그인 · ' + og.name });
-        location.hash = '#/admin/dashboard'; return;
-      }
-      const lt = Store.leaderLogin(f.get('id'), f.get('pin'));
-      if (lt && Store.normId(f.get('id')) !== String(Store.db.admin.loginId || 'admin').toLowerCase()) {
-        Store.db.admin.operator = '팀장 ' + (lt.leaderName || lt.loginId) + ' (' + lt.loginId + ')'; Store.db.admin.orgId = lt.orgId || ''; Store.persist();
-        authed = true; sessionStorage.setItem('lm_admin_ok', '1'); sessionStorage.setItem('lm_admin_role', 'leader:' + lt.id);
-        Store.audit({ action: 'login', target: lt.id, reason: '팀장 로그인 · ' + lt.name });
-        location.hash = '#/admin/dashboard'; return;
-      }
-      if (Store.normId(f.get('id')) === String(Store.db.admin.loginId || 'admin').toLowerCase() && String(f.get('pin') || '').trim() === String(Store.db.admin.pin)) {
-        Store.db.admin.operator = 'admin'; Store.db.admin.orgId = ''; Store.persist(); sessionStorage.setItem('lm_admin_role', 'admin');
+      // 팀장·기업·직원 → 서버 게이트웨이 검증 후 토큰 발급
+      let srv = null; if (Store.Sync.enabled()) { try { srv = await Store.Sync.authLogin(id, pin); } catch (x) { srv = null; } }
+      if (srv && srv.ok && (srv.role === 'staff' || srv.role === 'org' || srv.role === 'leader')) {
+        try { await Store.Sync.pull(); } catch (x) { /* noop */ }
+        const d = srv.data || {};
+        if (srv.role === 'staff') { Store.db.admin.operator = (d.type === 'business' ? '기업고객 관리자 ' : '일반고객 관리자 ') + (d.name || d.loginId) + ' (' + d.loginId + ')'; Store.db.admin.orgId = ''; Store.persist(); sessionStorage.setItem('lm_admin_role', 'hq:' + d.id); }
+        else if (srv.role === 'org') { Store.db.admin.operator = '기업관리자 ' + (d.adminName || d.loginId) + ' (' + d.loginId + ')'; Store.db.admin.orgId = d.id; Store.persist(); sessionStorage.setItem('lm_admin_role', 'org:' + d.id); }
+        else { Store.db.admin.operator = '팀장 ' + (d.leaderName || d.loginId) + ' (' + d.loginId + ')'; Store.db.admin.orgId = d.orgId || ''; Store.persist(); sessionStorage.setItem('lm_admin_role', 'leader:' + d.id); }
         authed = true; sessionStorage.setItem('lm_admin_ok', '1');
-        Store.ensureDemoMembers();
-        Store.audit({ action: 'login', target: '-', reason: '관리자 로그인' });
-        location.hash = '#/admin/dashboard';
-      } else {
-        const who = Store.whoHasId(f.get('id'));
-        LM.toast(who === 'agent' ? '상담원 계정입니다 · 앱 첫 화면의 「계정 로그인」에서 로그인하세요' : who ? '비밀번호가 맞지 않습니다' : (Store.Sync.enabled() ? '없는 아이디입니다 (공용 서버에도 없음)' : '이 브라우저에 없는 아이디입니다'), 5000);
+        Store.audit({ action: 'login', target: d.id || '-', reason: srv.role + ' 로그인' });
+        location.hash = '#/admin/dashboard'; return;
       }
+      if (srv && srv.ok && (srv.role === 'agent' || srv.role === 'member')) { LM.toast('상담원 계정입니다 · 앱 첫 화면의 「계정 로그인」에서 로그인하세요', 5000); return; }
+      // 오프라인·데모 폴백 (로컬 데이터로 검증)
+      const sf = Store.staffLogin(id, pin); const og = !sf && Store.orgLogin(id, pin); const lt = !sf && !og && Store.leaderLogin(id, pin);
+      if (sf) { Store.db.admin.operator = (sf.type === 'business' ? '기업고객 관리자 ' : '일반고객 관리자 ') + (sf.name || sf.loginId) + ' (' + sf.loginId + ')'; Store.db.admin.orgId = ''; Store.persist(); authed = true; sessionStorage.setItem('lm_admin_ok', '1'); sessionStorage.setItem('lm_admin_role', 'hq:' + sf.id); location.hash = '#/admin/dashboard'; return; }
+      if (og) { Store.db.admin.operator = '기업관리자 ' + (og.adminName || og.loginId) + ' (' + og.loginId + ')'; Store.db.admin.orgId = og.id; Store.persist(); authed = true; sessionStorage.setItem('lm_admin_ok', '1'); sessionStorage.setItem('lm_admin_role', 'org:' + og.id); location.hash = '#/admin/dashboard'; return; }
+      if (lt && id !== adminId) { Store.db.admin.operator = '팀장 ' + (lt.leaderName || lt.loginId) + ' (' + lt.loginId + ')'; Store.db.admin.orgId = lt.orgId || ''; Store.persist(); authed = true; sessionStorage.setItem('lm_admin_ok', '1'); sessionStorage.setItem('lm_admin_role', 'leader:' + lt.id); location.hash = '#/admin/dashboard'; return; }
+      const who = Store.whoHasId(id);
+      LM.toast(who === 'agent' ? '상담원 계정입니다 · 앱 첫 화면의 「계정 로그인」에서 로그인하세요' : ((srv && srv.error === 'badpin') || who) ? '비밀번호가 맞지 않습니다' : (Store.Sync.enabled() ? '없는 아이디입니다 (공용 서버에도 없음)' : '이 브라우저에 없는 아이디입니다'), 5000);
     });
   }
 
@@ -752,21 +754,21 @@
         <div class="row wrap" style="gap:10px">
           <label class="stack-xs"><span class="label">AI 회사</span><select class="field" name="provider"><option value="openai" ${hq.provider !== 'anthropic' ? 'selected' : ''}>OpenAI (ChatGPT)</option><option value="anthropic" ${hq.provider === 'anthropic' ? 'selected' : ''}>Anthropic (Claude)</option></select></label>
           <label class="stack-xs grow"><span class="label">본사 API 키</span><input class="field" name="key" type="password" autocomplete="off" value="${esc(hq.key || '')}" placeholder="sk-... / sk-ant-..."></label>
-          <label class="stack-xs"><span class="label">모델</span><input class="field" name="model" value="${esc(hq.model || '')}" placeholder="gpt-4o-mini / claude-haiku-5-5"></label>
+          <label class="stack-xs"><span class="label">모델 (엔진 전환)</span><select class="field" name="model"><option value="" ${!hq.model ? 'selected' : ''}>자동 (기본 gpt-4o)</option><option value="gpt-4o-mini" ${hq.model === 'gpt-4o-mini' ? 'selected' : ''}>gpt-4o-mini · 저렴·빠름 (권장)</option><option value="gpt-4o" ${hq.model === 'gpt-4o' ? 'selected' : ''}>gpt-4o · 고품질·고가</option><option value="gpt-4.1-mini" ${hq.model === 'gpt-4.1-mini' ? 'selected' : ''}>gpt-4.1-mini · 중간</option><option value="claude-haiku-5-5" ${hq.model === 'claude-haiku-5-5' ? 'selected' : ''}>claude-haiku-5-5 · 저렴 (Claude)</option><option value="claude-sonnet-5-5" ${hq.model === 'claude-sonnet-5-5' ? 'selected' : ''}>claude-sonnet-5-5 · 고품질 (Claude)</option>${hq.model && !['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'claude-haiku-5-5', 'claude-sonnet-5-5'].includes(hq.model) ? `<option value="${esc(hq.model)}" selected>${esc(hq.model)} (현재 설정)</option>` : ''}</select><span class="tiny muted">바꾸고 저장하면 전 PC에 바로 적용 · 실사용자 A/B 비교용. OpenAI 모델은 위 'AI 회사'를 OpenAI로, claude- 모델은 Anthropic으로 맞추세요.</span></label>
         </div>
-        <label class="stack-xs"><span class="label">본사 AI 서버 주소 (운영용 · 넣으면 키 대신 이 서버로 호출)</span><input class="field" name="proxy" value="${esc(hq.proxy || '')}" placeholder="https://xxxx.supabase.co/functions/v1/ai-proxy"></label>
+        <label class="stack-xs"><span class="label">본사 AI 서버 주소 (운영용 · 넣으면 키 대신 이 서버로 호출)</span><input class="field" name="proxy" value="${esc(hq.proxy || '')}" placeholder="https://서버주소/ai"></label>
         <p class="small" id="hq-vault"></p>
-        <p class="tiny muted">키를 넣고 저장하면 서버 DB의 비공개 금고에만 저장됩니다(누구도 다시 읽을 수 없고 AI 서버만 사용). 브라우저에는 남지 않습니다. 테스트 서버에 AI 서버(ai-proxy)가 배포돼 있습니다: <code>${esc(Store.Sync.DEF.url)}/functions/v1/ai-proxy</code> <button class="btn sm secondary" type="button" id="hq-def">이 주소 넣기</button> · Supabase에서 OpenAI/Claude 키를 비밀값(OPENAI_API_KEY / ANTHROPIC_API_KEY)으로 넣어야 동작합니다. 저장하면 이 설정(키 제외)이 모든 PC에 자동 배포됩니다.</p>
+        <p class="tiny muted">AI 호출은 서버에서 처리되며 키는 서버에만 보관됩니다(브라우저에는 남지 않음). 기본 AI 서버: <code>${esc((Store.Sync.DEF.url || (typeof location !== 'undefined' ? location.origin : '')))}/ai</code> <button class="btn sm secondary" type="button" id="hq-def">이 주소 넣기</button> · 저장하면 이 설정(키 제외)이 모든 PC에 자동 배포됩니다.</p>
         <label class="small row" style="gap:6px"><input type="checkbox" name="freeAi" ${hq.freeAi !== false ? 'checked' : ''}> 무료 회원에게도 AI 허용 (테스트 기간) — 끄면 프로·프리미엄·기업용만 AI 사용</label>
         ${Store.Sync.enabled() ? "" : "<p class=\"tiny muted\">⚠ 서버 미연결: 키가 이 브라우저에만 저장됩니다.</p>"}
         <div class="row" style="gap:8px"><button class="btn secondary" type="button" id="hq-test">연결 테스트</button><button class="btn" type="submit">저장</button><span class="small muted" id="hq-msg"></span></div>
       </form>
       <div class="admin-grid">
         <form class="card stack" id="sv"><div class="between wrap"><h2>공용 서버 (PC 간 동기화)</h2>${Store.Sync.enabled() ? `<span class="badge">✓ 연결됨${Store.Sync.lastOk ? ' · ' + new Date(Store.Sync.lastOk).toLocaleTimeString('ko-KR') : ''}</span>` : '<span class="badge warning">미연결</span>'}</div>
-          <p class="small ${Store.Sync.err ? 'danger' : 'muted'}">${Store.Sync.err ? '최근 오류: ' + esc(Store.Sync.err) : '테스트 기본 서버(sangdam-magic)에 자동 연결됩니다. 팀·거래처·상담원 계정·지시·신고·열람기록·자리 등록이 6초 간격으로 모든 PC에 반영됩니다. 다른 서버를 쓰려면 아래에 입력하세요.'}</p>
+          <p class="small ${Store.Sync.err ? 'danger' : 'muted'}">${Store.Sync.err ? '최근 오류: ' + esc(Store.Sync.err) : '기본 서버에 자동 연결됩니다. 팀·거래처·상담원 계정·지시·신고·열람기록·자리 등록이 6초 간격으로 모든 PC에 반영됩니다. 다른 서버를 쓰려면 아래에 입력하세요.'}</p>
           
-          <label class="stack-xs"><span class="label">Supabase URL</span><input class="field" name="url" value="${esc(sc.url && sc.url !== Store.Sync.DEF.url ? sc.url : '')}" placeholder="(기본 서버 사용 중) https://xxxx.supabase.co"></label>
-          <label class="stack-xs"><span class="label">anon public key</span><input class="field" name="key" value="${esc(sc.key && sc.key !== Store.Sync.DEF.key ? sc.key : '')}" placeholder="(기본 서버 사용 중) sb_publishable_... / eyJ..."></label>
+          <label class="stack-xs"><span class="label">동기화 서버 주소</span><input class="field" name="url" value="${esc(sc.url && sc.url !== Store.Sync.DEF.url ? sc.url : '')}" placeholder="(기본 서버 사용 중) https://서버주소"></label>
+          <label class="stack-xs"><span class="label">서버 키</span><input class="field" name="key" value="${esc(sc.key && sc.key !== Store.Sync.DEF.key ? sc.key : '')}" placeholder="(기본 서버 사용 중)"></label>
           <div class="two"><button class="btn" type="submit">저장</button><button class="btn secondary" type="button" id="sv-pull">서버에서 새로고침</button></div>
           <p class="small" id="sv-msg"></p>
         </form>
@@ -789,14 +791,14 @@
       e.preventDefault(); const h = readHq(); const msg = document.getElementById('hq-msg');
       if (Store.Sync.enabled()) {
         if (h.key) { msg.textContent = '서버 금고에 키 저장 중…'; try { const r = await fetch(Store.Sync.cfg().url.replace(/\/$/, '') + '/rest/v1/rpc/lm_set_secret', { method: 'POST', headers: Store.Sync.headers(), body: JSON.stringify({ p_name: h.provider === 'anthropic' ? 'anthropic' : 'openai', p_value: h.key }) }); if (!r.ok) throw new Error('서버 ' + r.status); } catch (x) { msg.textContent = '✗ 키 저장 실패: ' + (x.message || x); return; } }
-        if (!h.proxy) h.proxy = Store.Sync.DEF.url + '/functions/v1/ai-proxy';
+        if (!h.proxy) h.proxy = (Store.Sync.DEF.url || location.origin) + '/ai';
         h.key = '';
       }
       localStorage.setItem('lm_hq_ai', JSON.stringify(Object.assign(h, { updatedAt: Date.now() }))); Store.Sync.schedule(); Store.audit({ action: 'settings', target: '-', reason: '본사 AI 연결 변경' + (Store.Sync.enabled() ? ' (키는 서버 금고)' : '') }); LM.toast('저장했습니다 · 모든 PC에 적용됩니다'); settings();
     });
     // 서버 금고 상태 표시
     (async () => { const el = document.getElementById('hq-vault'); if (!el || !Store.Sync.enabled()) return; try { const r = await fetch(Store.Sync.cfg().url.replace(/\/$/, '') + '/rest/v1/rpc/lm_secret_status', { method: 'POST', headers: Store.Sync.headers(), body: '{}' }); const j = await r.json(); const f = (k, n) => (j[k] ? `<span class="badge">✓ ${n} 키 ····${esc(j[k].tail)}</span>` : `<span class="badge gray">${n} 키 없음</span>`); el.innerHTML = '서버 금고: ' + f('openai', 'OpenAI') + ' ' + f('anthropic', 'Claude'); } catch (x) { el.textContent = '서버 금고 확인 실패'; } })();
-    { const hd = document.getElementById('hq-def'); if (hd) hd.addEventListener('click', () => { hqf.querySelector('[name=proxy]').value = Store.Sync.DEF.url + '/functions/v1/ai-proxy'; }); }
+    { const hd = document.getElementById('hq-def'); if (hd) hd.addEventListener('click', () => { hqf.querySelector('[name=proxy]').value = (Store.Sync.DEF.url || location.origin) + '/ai'; }); }
     { const ol = document.getElementById('ops-live'); if (ol) ol.addEventListener('click', () => { const nx = { live: !isLive(), updatedAt: Date.now() }; localStorage.setItem('lm_ops', JSON.stringify(nx)); Store.Sync.schedule(); Store.audit({ action: 'settings', target: '-', reason: nx.live ? '실운영 모드 켬' : '실운영 모드 끔' }); LM.toast(nx.live ? '실운영 모드: DB 실제 데이터만 표시' : '데모 표시로 되돌렸습니다'); settings(); }); }
     document.getElementById('hq-test').addEventListener('click', async () => { const prev = localStorage.getItem('lm_hq_ai'); localStorage.setItem('lm_hq_ai', JSON.stringify(readHq())); const m = document.getElementById('hq-msg'); m.textContent = '테스트 중…'; try { const out = await Engine.callLLM('Reply with one word.', 'Say OK', false); m.textContent = '✓ 연결됨: ' + String(out).slice(0, 40); } catch (x) { m.textContent = '✗ 실패: ' + (x.message || x); if (prev) localStorage.setItem('lm_hq_ai', prev); else localStorage.removeItem('lm_hq_ai'); } });
     document.getElementById('sv').addEventListener('submit', (e) => { e.preventDefault(); const f = new FormData(e.target); localStorage.setItem('lm_sync', JSON.stringify({ url: String(f.get('url')).trim(), key: String(f.get('key')).trim() })); Store.audit({ action: 'settings', target: '-', reason: '서버 연결 설정 변경' }); LM.toast('저장했습니다'); });
@@ -834,54 +836,93 @@
   }
   const usd = (v) => '$' + v.toFixed(v < 1 ? 4 : 2);
   const krw = (v) => '₩' + Math.round(v * fxRate()).toLocaleString('ko-KR');
+  function aiTopups() { try { return JSON.parse(localStorage.getItem('lm_ai_topup') || '[]'); } catch (e) { return []; } }
+  function saveTopups(list) {
+    try { localStorage.setItem('lm_ai_topup', JSON.stringify(list)); } catch (e) { /* noop */ }
+    try { const c = Store.Sync.cfg(); if (c && c.url && c.key) fetch(c.url.replace(/\/$/, '') + '/rest/v1/lm_kv', { method: 'POST', headers: Object.assign(Store.Sync.headers(), { Prefer: 'resolution=merge-duplicates,return=minimal' }), body: JSON.stringify([{ key: 'cfg:topup', data: { list: list, updatedAt: Date.now() } }]) }).catch(() => {}); } catch (e) { /* noop */ }
+  }
   function aiUsagePage(r) {
     const P = prices();
     const rows = usageRows();
-    const now = Date.now(); const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+    const q = (r && r.q) || {};
+    const d0 = new Date(); d0.setHours(0, 0, 0, 0);
     const mStart = new Date(d0.getFullYear(), d0.getMonth(), 1).getTime();
-    const today = usageSummary(rows.filter((r) => r.x.ts >= d0.getTime()), P);
-    const month = usageSummary(rows.filter((r) => r.x.ts >= mStart), P);
+    const ymd = (t) => { const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+    const fromV = q.from || ymd(mStart);
+    const toV = q.to || ymd(d0.getTime());
+    const fromT = new Date(fromV + 'T00:00:00').getTime();
+    const toT = new Date(toV + 'T23:59:59').getTime();
+    const kw = String(q.q || '').trim().toLowerCase();
+    const uname = (u) => ((u.nickname || '') + ' ' + (u.id || '') + ' ' + (u.loginId || '')).toLowerCase();
+    const match = (rr) => rr.x.ts >= fromT && rr.x.ts <= toT && (!kw || uname(rr.u).includes(kw) || ((rr.x.provider || '') + ' ' + (rr.x.model || '')).toLowerCase().includes(kw));
+    const per = rows.filter(match);
+    const today = usageSummary(rows.filter((rr) => rr.x.ts >= d0.getTime()), P);
+    const periodSum = usageSummary(per, P);
     const all = usageSummary(rows, P);
-    // 일별 30일
-    const days = []; for (let i = 29; i >= 0; i--) { const s = d0.getTime() - i * 86400000; days.push({ s, e: s + 86400000 }); }
-    const daily = days.map((d) => usageSummary(rows.filter((r) => r.x.ts >= d.s && r.x.ts < d.e), P));
+    const tops = aiTopups().slice().sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    const charged = tops.reduce((a, t) => a + (Number(t.amt) || 0), 0);
+    const balance = charged - all.usd;
+    const lowThresh = Math.max(10, charged * 0.1);
+    const low = charged > 0 && balance < lowThresh;
+    const lastTop = tops[0];
+    const dayMs = 86400000; const span = Math.min(62, Math.max(1, Math.round((toT - fromT) / dayMs) + 1));
+    const days = []; for (let i = span - 1; i >= 0; i--) { const s = new Date(toV + 'T00:00:00').getTime() - i * dayMs; days.push({ s, e: s + dayMs }); }
+    const daily = days.map((d) => usageSummary(per.filter((rr) => rr.x.ts >= d.s && rr.x.ts < d.e), P));
     const maxUsd = Math.max(0.0001, ...daily.map((d) => d.usd));
-    // 회원별
-    const byUser = users().map((u) => ({ u, s: usageSummary((u.aiUsage || []).filter((x) => x.ts >= mStart).map((x) => ({ x, u })), P) })).filter((x) => x.s.calls || x.s.mt).sort((a, b) => b.s.usd - a.s.usd);
-    // 모델별
-    const byModel = {}; rows.filter((r) => r.x.ts >= mStart).forEach(({ x }) => { const k = x.provider + ' · ' + x.model; byModel[k] = byModel[k] || { calls: 0, tin: 0, tout: 0, usd: 0 }; byModel[k].calls++; byModel[k].tin += x.in || 0; byModel[k].tout += x.out || 0; byModel[k].usd += usageCost(x, P); });
+    const byUser = users().map((u) => ({ u, s: usageSummary(per.filter((rr) => rr.u.id === u.id), P) })).filter((x) => x.s.calls || x.s.mt).sort((a, b) => b.s.usd - a.s.usd);
+    const byModel = {}; per.forEach(({ x }) => { const k = x.provider + ' · ' + x.model; byModel[k] = byModel[k] || { calls: 0, tin: 0, tout: 0, usd: 0 }; byModel[k].calls++; byModel[k].tin += x.in || 0; byModel[k].tout += x.out || 0; byModel[k].usd += usageCost(x, P); });
+    const bySource = {}; per.forEach(({ x }) => { if (x.provider === 'mymemory') return; const k = x.op || x.source || '기타'; bySource[k] = bySource[k] || { calls: 0, usd: 0 }; bySource[k].calls++; bySource[k].usd += usageCost(x, P); });
+    const srcName = { paste: '붙여넣기 번역', ocr: '스크린샷(OCR)', vision: '이미지 분석', home: '홈 번역', reply: '답장 추천', write: '직접 작성', coach: '코칭 예문', gift: '축하 문구', translate: '번역', nuance: '뉘앙스 분석', 기타: '기타' };
     page('ai', `
       <div class="between wrap"><div class="stack-sm"><h1>AI 사용량·금액</h1><p class="muted">회원 기기에서 보고된 호출 기준 예상 금액입니다. 실제 청구액은 OpenAI·Anthropic 콘솔에서 확인하세요.</p></div>
         <div class="row wrap"><a class="btn secondary" href="https://platform.openai.com/usage" target="_blank" rel="noopener">OpenAI 사용량 ↗</a><a class="btn secondary" href="https://console.anthropic.com/settings/usage" target="_blank" rel="noopener">Anthropic 사용량 ↗</a></div></div>
+      ${low ? `<div class="card" style="border:1px solid var(--danger);background:var(--danger-bg)"><strong style="color:var(--danger)">⚠ 충전 잔액 부족</strong> <span class="small">남은 예상 잔액 ${usd(balance)} (${krw(balance)}) · 충전 ${usd(charged)} 중 사용 ${usd(all.usd)}. OpenAI 콘솔에서 충전하세요.</span></div>` : ''}
       <div class="metrics six">
+        <div class="card stack-sm" style="cursor:pointer" title="클릭하면 충전 입력이 열립니다" onclick="document.querySelectorAll('details').forEach(function(d){d.open=true});var f=document.getElementById('topup-form');if(f){f.scrollIntoView({block:'center'});var a=f.querySelector('[name=amt]');if(a)a.focus()}"><span class="label">현재 충전금액 ▸</span><strong class="metric">${usd(charged)}</strong><span class="tiny muted">${krw(charged)}${lastTop ? ' · 최근 ' + esc(lastTop.date || '') : ''}</span></div>
+        <div class="card stack-sm"><span class="label">사용액(누적)</span><strong class="metric">${usd(all.usd)}</strong><span class="tiny muted">${krw(all.usd)} · ${all.calls}회</span></div>
+        <div class="card stack-sm" ${low ? 'style="border-color:var(--danger)"' : ''}><span class="label">남은 잔액(예상)</span><strong class="metric" style="color:${low ? 'var(--danger)' : charged ? 'var(--ok,inherit)' : 'inherit'}">${charged ? usd(balance) : '—'}</strong><span class="tiny muted">${charged ? krw(balance) : '충전 기록 없음'}</span></div>
+        <div class="card stack-sm"><span class="label">기간 예상 금액</span><strong class="metric">${krw(periodSum.usd)}</strong><span class="tiny muted">${usd(periodSum.usd)} · ${periodSum.calls}회</span></div>
         <div class="card stack-sm"><span class="label">오늘 예상 금액</span><strong class="metric">${krw(today.usd)}</strong><span class="tiny muted">${usd(today.usd)} · ${today.calls}회</span></div>
-        <div class="card stack-sm"><span class="label">이번 달 예상 금액</span><strong class="metric">${krw(month.usd)}</strong><span class="tiny muted">${usd(month.usd)} · ${month.calls}회</span></div>
-        <div class="card stack-sm"><span class="label">이번 달 토큰</span><strong class="metric">${((month.tin + month.tout) / 1000).toFixed(1)}K</strong><span class="tiny muted">입력 ${(month.tin / 1000).toFixed(1)}K · 출력 ${(month.tout / 1000).toFixed(1)}K</span></div>
-        <div class="card stack-sm"><span class="label">무료 번역(기본)</span><strong class="metric">${month.mt}회</strong><span class="tiny muted">${month.mtChars.toLocaleString()}자 · 비용 없음</span></div>
-        <div class="card stack-sm"><span class="label">AI 사용 회원(이번 달)</span><strong class="metric">${byUser.filter((x) => x.s.calls).length}명</strong></div>
-        <div class="card stack-sm"><span class="label">누적 예상 금액</span><strong class="metric">${krw(all.usd)}</strong><span class="tiny muted">${usd(all.usd)} · ${all.calls}회</span></div>
+        <div class="card stack-sm"><span class="label">무료 번역(기간)</span><strong class="metric">${periodSum.mt}회</strong><span class="tiny muted">${periodSum.mtChars.toLocaleString()}자 · 무료</span></div>
       </div>
-      <div class="card stack"><h2>최근 30일 일별 예상 금액</h2>
-        <div class="spark">${daily.map((d, i) => `<div class="spark-col" title="${new Date(days[i].s).getMonth() + 1}/${new Date(days[i].s).getDate()} · ${krw(d.usd)} · ${d.calls}회"><span style="height:${Math.max(2, (d.usd / maxUsd) * 100)}%"></span><em>${i % 5 === 4 || i === 29 ? (new Date(days[i].s).getMonth() + 1) + '/' + new Date(days[i].s).getDate() : ''}</em></div>`).join('')}</div>
+      <div class="card stack">
+        <form id="ai-filter" class="row wrap" style="gap:8px;align-items:flex-end">
+          <label class="stack-xs"><span class="label">시작일</span><input class="field" type="date" name="from" value="${esc(fromV)}"></label>
+          <label class="stack-xs"><span class="label">종료일</span><input class="field" type="date" name="to" value="${esc(toV)}"></label>
+          <label class="stack-xs grow"><span class="label">검색(상담원 이름·아이디·모델)</span><input class="field" type="search" name="q" value="${esc(q.q || '')}" placeholder="예: test1, gpt-4o, claude"></label>
+          <button class="btn" type="submit">조회</button>
+          <span class="row" style="gap:4px"><button class="btn sm secondary" type="button" data-range="month">이번 달</button><button class="btn sm secondary" type="button" data-range="7">최근7일</button><button class="btn sm secondary" type="button" data-range="30">최근30일</button><button class="btn sm secondary" type="button" data-range="all">전체</button></span>
+        </form>
+        <div class="spark">${daily.map((d, i) => `<div class="spark-col" title="${new Date(days[i].s).getMonth() + 1}/${new Date(days[i].s).getDate()} · ${krw(d.usd)} · ${d.calls}회"><span style="height:${Math.max(2, (d.usd / maxUsd) * 100)}%"></span><em>${span <= 14 || i % 5 === span % 5 || i === span - 1 ? (new Date(days[i].s).getMonth() + 1) + '/' + new Date(days[i].s).getDate() : ''}</em></div>`).join('')}</div>
+        <p class="tiny muted">${esc(fromV)} ~ ${esc(toV)} · AI 호출 ${periodSum.calls}회 · 토큰 ${((periodSum.tin + periodSum.tout) / 1000).toFixed(1)}K · 무료번역 ${periodSum.mt}회</p>
       </div>
       <div class="admin-grid">
-        <div class="card stack"><h2>회원별 (이번 달)</h2>
-          ${byUser.length ? `<div class="table-wrap"><table><thead><tr><th>회원</th><th>AI 호출</th><th>토큰</th><th>예상 금액</th><th>무료 번역</th></tr></thead><tbody>${byUser.map(({ u, s }) => `<tr class="clickable" data-crm="${esc(u.id)}"><td>${esc(u.nickname || '게스트')} / ${esc(u.id)}</td><td>${s.calls}</td><td>${((s.tin + s.tout) / 1000).toFixed(1)}K</td><td><b>${krw(s.usd)}</b> <span class="tiny muted">${usd(s.usd)}</span></td><td>${s.mt}</td></tr>`).join('')}</tbody></table></div>` : '<p class="small muted">이번 달 사용 기록이 없습니다.</p>'}
+        <div class="card stack"><h2>상담원별 (기간)</h2>
+          ${byUser.length ? `<div class="table-wrap"><table><thead><tr><th>상담원</th><th>AI 호출</th><th>토큰</th><th>예상 금액</th><th>무료 번역</th></tr></thead><tbody>${byUser.map(({ u, s }) => `<tr class="clickable" data-crm="${esc(u.id)}"><td>${esc(u.nickname || '게스트')} <span class="tiny muted">${esc(u.loginId || u.id)}</span></td><td>${s.calls}</td><td>${((s.tin + s.tout) / 1000).toFixed(1)}K</td><td><b>${krw(s.usd)}</b> <span class="tiny muted">${usd(s.usd)}</span></td><td>${s.mt}</td></tr>`).join('')}</tbody></table></div>` : '<p class="small muted">이 기간/검색에 해당하는 사용 기록이 없습니다.</p>'}
         </div>
-        <div class="card stack"><h2>모델별 (이번 달)</h2>
-          ${Object.keys(byModel).length ? `<div class="table-wrap"><table><thead><tr><th>모델</th><th>호출</th><th>입력/출력</th><th>예상 금액</th></tr></thead><tbody>${Object.entries(byModel).sort((a, b) => b[1].usd - a[1].usd).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.calls}</td><td>${(v.tin / 1000).toFixed(1)}K / ${(v.tout / 1000).toFixed(1)}K</td><td>${krw(v.usd)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="small muted">기록 없음</p>'}
-          <details><summary class="small">단가 설정 (USD / 1M 토큰) · 환율</summary>
-            <form id="price-form" class="stack-sm" style="margin-top:8px">${Object.entries(P).filter(([k]) => k !== 'free-mt').map(([k, v]) => `<div class="row"><span class="small" style="width:150px">${esc(k)}</span><input class="field" style="width:90px" name="${esc(k)}|in" value="${v[0]}"><input class="field" style="width:90px" name="${esc(k)}|out" value="${v[1]}"></div>`).join('')}
+        <div class="card stack"><h2>기능별 · 모델별 (기간)</h2>
+          ${Object.keys(bySource).length ? `<div class="table-wrap"><table><thead><tr><th>기능</th><th>호출</th><th>예상 금액</th></tr></thead><tbody>${Object.entries(bySource).sort((a, b) => b[1].usd - a[1].usd).map(([k, v]) => `<tr><td>${esc(srcName[k] || k)}</td><td>${v.calls}</td><td>${krw(v.usd)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+          ${Object.keys(byModel).length ? `<div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>모델</th><th>호출</th><th>입력/출력</th><th>예상 금액</th></tr></thead><tbody>${Object.entries(byModel).sort((a, b) => b[1].usd - a[1].usd).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.calls}</td><td>${(v.tin / 1000).toFixed(1)}K / ${(v.tout / 1000).toFixed(1)}K</td><td>${krw(v.usd)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="small muted">기록 없음</p>'}
+          <details style="margin-top:8px"><summary class="small">충전 기록 · 단가 · 환율 설정</summary>
+            <form id="topup-form" class="row wrap" style="gap:6px;margin-top:8px;align-items:flex-end"><label class="stack-xs"><span class="label">충전액(USD)</span><input class="field" style="width:110px" name="amt" type="number" step="0.01" placeholder="75"></label><label class="stack-xs"><span class="label">충전일</span><input class="field" style="width:150px" name="date" type="date" value="${esc(ymd(Date.now()))}"></label><label class="stack-xs grow"><span class="label">메모</span><input class="field" name="note" placeholder="OpenAI 충전"></label><button class="btn sm" type="submit">충전 기록 추가</button></form>
+            ${tops.length ? `<div class="table-wrap" style="margin-top:6px"><table><thead><tr><th>충전일</th><th>금액</th><th>메모</th><th></th></tr></thead><tbody>${tops.map((t, i) => `<tr><td>${esc(t.date || '')}</td><td>${usd(Number(t.amt) || 0)}</td><td>${esc(t.note || '')}</td><td><button class="btn sm ghost" type="button" data-topdel="${i}" style="color:var(--danger)">삭제</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="tiny muted" style="margin-top:6px">충전 기록이 없습니다. 위에서 추가하면 잔액이 자동 계산됩니다.</p>'}
+            <form id="price-form" class="stack-sm" style="margin-top:10px"><p class="tiny muted">단가 (USD / 1M 토큰) · 입력 / 출력</p>${Object.entries(P).filter(([k]) => k !== 'free-mt').map(([k, v]) => `<div class="row"><span class="small" style="width:150px">${esc(k)}</span><input class="field" style="width:90px" name="${esc(k)}|in" value="${v[0]}"><input class="field" style="width:90px" name="${esc(k)}|out" value="${v[1]}"></div>`).join('')}
               <div class="row"><span class="small" style="width:150px">환율 (₩/$)</span><input class="field" style="width:90px" name="fx" value="${fxRate()}"></div>
-              <button class="btn sm" type="submit">저장</button></form>
+              <button class="btn sm" type="submit">단가·환율 저장</button></form>
           </details>
         </div>
       </div>`);
+    const flt = document.getElementById('ai-filter');
+    if (flt) flt.addEventListener('submit', (e) => { e.preventDefault(); const fd = new FormData(flt); location.hash = '#/admin/ai?from=' + encodeURIComponent(fd.get('from') || '') + '&to=' + encodeURIComponent(fd.get('to') || '') + '&q=' + encodeURIComponent(fd.get('q') || ''); });
+    document.querySelectorAll('[data-range]').forEach((b) => b.addEventListener('click', () => { const v = b.dataset.range; const to = ymd(d0.getTime()); let from = to; if (v === 'month') from = ymd(mStart); else if (v === '7') from = ymd(d0.getTime() - 6 * dayMs); else if (v === '30') from = ymd(d0.getTime() - 29 * dayMs); else if (v === 'all') from = '2024-01-01'; location.hash = '#/admin/ai?from=' + from + '&to=' + to + '&q=' + encodeURIComponent(kw); }));
+    const tf = document.getElementById('topup-form');
+    if (tf) tf.addEventListener('submit', (e) => { e.preventDefault(); const fd = new FormData(tf); const amt = Number(fd.get('amt')); if (!amt || amt <= 0) { LM.toast('충전액을 입력하세요'); return; } const list = aiTopups(); list.push({ amt: amt, date: String(fd.get('date') || ymd(Date.now())), note: String(fd.get('note') || '') }); saveTopups(list); Store.audit({ action: 'settings', target: '-', reason: 'AI 충전 기록 추가 · $' + amt }); LM.toast('충전 기록을 추가했습니다'); aiUsagePage(r); });
+    document.querySelectorAll('[data-topdel]').forEach((b) => b.addEventListener('click', () => { const list = aiTopups().slice().sort((a, b2) => String(b2.date || '').localeCompare(String(a.date || ''))); const i = Number(b.dataset.topdel); if (i >= 0 && i < list.length) { list.splice(i, 1); saveTopups(list); aiUsagePage(r); } }));
     const f = document.getElementById('price-form');
     if (f) f.addEventListener('submit', (e) => { e.preventDefault(); const fd = new FormData(f); const out = {}; for (const [k, v] of fd.entries()) { if (k === 'fx') { localStorage.setItem('lm_fx', String(Number(v) || 1400)); continue; } const [m, io] = k.split('|'); out[m] = out[m] || [0, 0]; out[m][io === 'in' ? 0 : 1] = Number(v) || 0; } localStorage.setItem('lm_ai_prices', JSON.stringify(out)); aiUsagePage(r); });
     document.querySelectorAll('[data-crm]').forEach((tr) => tr.addEventListener('click', () => { location.hash = '#/admin/users?u=' + encodeURIComponent(tr.dataset.crm); }));
+    (async () => { try { const c = Store.Sync.cfg(); if (!c || !c.url || !c.key) return; if (aiTopups().length) return; const rr = await fetch(c.url.replace(/\/$/, '') + '/rest/v1/lm_kv?key=eq.cfg:topup&select=data', { headers: Store.Sync.headers() }); const js = await rr.json(); if (js && js[0] && js[0].data && Array.isArray(js[0].data.list) && js[0].data.list.length) { localStorage.setItem('lm_ai_topup', JSON.stringify(js[0].data.list)); aiUsagePage(r); } } catch (e) { /* noop */ } })();
   }
-
   /* ---------- 메시지: 관리자·팀장 → 회원(상담원) 지시·경고, 회원 언어로 자동 번역 ---------- */
   const KIND = { instruction: ['지시', 'info'], notice: ['공지', 'neutral'], warning: ['경고', 'attention'], reply: ['답장', 'good'] };
   const NO = (id) => Store.noticesOf(id).filter((n) => n.kind !== 'chat');
@@ -950,6 +991,12 @@
           <textarea class="field" id="nt-text" rows="3" placeholder="예: 오늘 오후 문의는 환불 규정을 먼저 안내해 주세요." required></textarea>
           <div class="between wrap"><label class="small row" style="gap:6px"><input type="checkbox" id="nt-all"> ${rl.type === 'leader' ? '팀원 전체' : rl.type === 'org' ? '회사 상담원 전체' : '목록의 전체 회원'}에게 보내기 (각자 언어로)</label><button class="btn" type="submit">보내기</button></div></form>`;
     }
+    // 팀채팅방(메시지 스레드) 스크롤 보존: 다시 그리기 전 현재 위치/바닥여부 기록
+    const _ntKey = sel ? sel.id : 'all';
+    const _ntCnt = sel ? NO(sel.id).length : 0;
+    const _oldTh = document.getElementById('nt-thread');
+    const _ntOldTop = _oldTh ? _oldTh.scrollTop : 0;
+    const _ntWasBottom = _oldTh ? (_oldTh.scrollHeight - _oldTh.scrollTop - _oldTh.clientHeight < 90) : true;
     page('notices', `<div class="stack-sm"><h1>메시지 <span class="ops-muted" style="font-size:14px">지시·공지·경고</span></h1><p class="muted">${rl.type === 'leader' ? '팀원' : '회원·상담원'}에게 한국어로 보내면 받는 사람이 고른 언어로 번역돼 앱에 도착합니다. 읽음 여부와 답장(한국어 번역)이 여기 표시됩니다.</p></div>${pendingHtml()}
       <div class="lm-msg-layout">
         <aside class="card lm-msg-list"><form id="nt-q" role="search"><input class="field" name="q" type="search" placeholder="닉네임·ID 검색" value="${esc(r.q.q || '')}"></form>
@@ -959,7 +1006,14 @@
         <section class="card lm-msg-main">${thread}</section>
       </div>`);
     const qf = document.getElementById('nt-q'); if (qf) qf.addEventListener('submit', (e) => { e.preventDefault(); location.hash = '#/admin/notices?q=' + encodeURIComponent(new FormData(qf).get('q') || ''); });
-    const th = document.getElementById('nt-thread'); if (th) th.scrollTop = th.scrollHeight;
+    const th = document.getElementById('nt-thread');
+    if (th) {
+      // 상대가 바뀌었거나 · 새 메시지가 왔는데 바닥을 보고 있었거나 · 바닥에 있었을 때만 맨 아래로. 그 외(위로 올려 읽는 중 동기화 재렌더)는 원래 위치 유지.
+      const _peerChanged = _ntKey !== _ntScroll.key;
+      const _grew = _ntCnt > (_ntScroll.cnt || 0) && !_peerChanged;
+      if (_peerChanged || _ntWasBottom || _grew) { th.scrollTop = th.scrollHeight; } else { th.scrollTop = _ntOldTop; }
+    }
+    _ntScroll = { key: _ntKey, cnt: _ntCnt };
     bindDelay('nt-delay'); bindDelay('np-delay'); bindPending(() => noticesPage(r));
     [['nt-all', 'nt-delay'], ['np-all', 'np-delay']].forEach(([cb, dl]) => { const c = document.getElementById(cb), d = document.getElementById(dl); if (c && d && !c.hidden) c.addEventListener('change', () => { if (c.checked && d.value === '0') d.value = '60'; else if (!c.checked && d.value === '60') d.value = '0'; }); });
     const pf = document.getElementById('nt-peer');
@@ -1208,14 +1262,21 @@ ${agentForm(sel)}` : '<p class="ops-empty">팀이 없습니다. 왼쪽에서 만
     location.hash = '#/chat';
   });
   document.addEventListener('click', (e) => { if (e.target.closest('#adm-logout')) { try { const me0 = Store.me(); if (me0 && me0.leaderOf) Store.logout(); } catch (x) { /* noop */ } authed = false; sessionStorage.removeItem('lm_admin_ok'); sessionStorage.removeItem('lm_admin_role'); Store.db.admin.operator = 'admin'; location.hash = '#/admin'; login(); } });
+  let _lastAdminKey = '';
+  let _ntScroll = { key: '', cnt: 0 };
   window.Admin = {
     render(r) {
       if (!authed) return login();
       const p = r.id || 'dashboard';
       const r0 = role(); if (r0.type === 'none') { authed = false; setTimeout(() => LM.toast('이 관리자 계정이 삭제되어 로그아웃되었습니다'), 300); sessionStorage.removeItem('lm_admin_ok'); sessionStorage.removeItem('lm_admin_role'); return login(); }
       const leaderBlocked = isSuper() ? [] : isHqp() ? ['settings', 'teams', 'orgs', 'staff', 'attendance'] : isHqb() ? ['quality', 'settings', 'staff'] : isOrg() ? ['quality', 'settings', 'orgs', 'staff'] : ['quality', 'settings', 'teams', 'orgs', 'staff'];
+      // 같은 페이지(회원·상대·필터 동일) 재렌더(동기화 등)에서는 스크롤을 맨 위로 되돌리지 않는다 — 관리자가 올려보던 위치 유지
+      const _key = p + '|' + JSON.stringify(r.q || {});
+      const _samePage = _key === _lastAdminKey;
+      const _scTop = _samePage ? (window.scrollY || window.pageYOffset || 0) : 0;
       ({ dashboard, users: crm, monitor, reports: reportsPage, quality, audit: auditPage, settings, ai: aiUsagePage, notices: noticesPage, teams: teamsPage, orgs: orgsPage, staff: staffPage, attendance: attendancePage }[ leaderBlocked.includes(p) ? 'dashboard' : p] || dashboard)(r);
-      window.scrollTo(0, 0);
+      _lastAdminKey = _key;
+      if (_samePage) { window.scrollTo(0, _scTop); } else { window.scrollTo(0, 0); }
     },
   };
 })();
