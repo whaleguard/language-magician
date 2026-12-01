@@ -13,6 +13,7 @@
   };
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   let open = false; let cur = null; let tab = ''; let search = ''; let poll = null; let lastSeen = 0; let busy = false;
+  let _cwSig = ''; const _cwCnt = {}; let _cwLastCur = null;
 
   // 지금 이 화면의 사람은 누구인가: 관리자 화면(회사·본사·팀장) 또는 상담원 앱
   function ctx() {
@@ -106,11 +107,20 @@
       // 번역이 빠진 메시지는 바로 내 언어로 채움 (서로 각자 언어로 대화)
       const my = c.lang || 'ko';
       ms.forEach((n) => { if (n.lang && n.lang !== my && !(n.tr && n.tr[my]) && !pendingTr[n.id]) { pendingTr[n.id] = 1; Engine.translate(n.text, my, n.lang).then((o) => { if (o && o.text) { n.tr = Object.assign({}, n.tr || {}, { [my]: o.text }); Store.persist(); render(); } }).catch(() => {}); } });
+      // 바뀐 게 없으면 다시 그리지 않는다(6초마다 헤더·채팅창 떨림/새로고침 방지). 입력 중이면 그대로 둔다.
+      const _sig = cur + '|' + ms.length + '|' + (ms.length ? ms[ms.length - 1].id : '') + '|' + ms.filter((n) => n.tr && n.tr[my]).length + '|' + ms.reduce((a, n) => a + Object.keys(n.readBy || {}).length, 0);
+      const _existTh = document.getElementById('cw-thread');
+      if (_existTh && cur === _cwLastCur && _sig === _cwSig) { return; }
+      const _wasBot = _existTh ? (_existTh.scrollHeight - _existTh.scrollTop - _existTh.clientHeight < 90) : true;
+      const _oldTop = _existTh ? _existTh.scrollTop : 0;
+      const _roomChanged = cur !== _cwLastCur;
+      const _grew = ms.length > (_cwCnt[cur] || 0);
       pnl.innerHTML = `<header class="cw-head"><button type="button" class="cw-back">‹ ${esc(tx(c, 'back'))}</button><span class="cw-ht"><b>${esc(p.title)}</b><small>${esc(p.sub || '')}</small></span>${c.kind !== 'agent' && ms.length ? `<button type="button" class="cw-purge" title="이 대화를 모든 사람에게서 삭제">🗑</button>` : ''}<button type="button" class="cw-x" aria-label="close">×</button></header>
         <div class="cw-thread" id="cw-thread">${ms.length ? ms.map((n, i) => { const mine = isMine(n, p); const main = shown(n, p, c); const orig = main !== n.text ? n.text : ''; const gap = !i || n.ts - ms[i - 1].ts > 5 * 60000; const ini = esc(Array.from(String((mine ? (c.name || c.nickname || '') : n.fromName) || '?').replace(/^🏢\s*/, ''))[0] || '?'); return `${gap ? `<p class="cw-time">${esc(new Date(n.ts).toLocaleString(LOC(), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</p>` : ''}<div class="cw-msg ${mine ? 'me' : 'them'}"><span class="cw-mav">${ini}</span><div class="cw-mbody">${mine || !p.group ? '' : `<span class="cw-from">${esc(n.fromName || '')}</span>`}<div class="cw-bub">${esc(main).replace(/\n/g, '<br>')}${orig ? `<span class="cw-orig">${esc(tx(c, 'orig'))}: ${esc(orig)}</span>` : ''}</div>${c.kind !== 'agent' ? `<button type="button" class="cw-mdel" data-nd="${esc(n.id)}" title="모두에게서 삭제">삭제</button>` : ''}<span class="cw-meta">${new Date(n.ts).toLocaleTimeString(LOC(), { hour: '2-digit', minute: '2-digit' })}${mine ? (p.group ? (Object.keys(n.readBy || {}).length ? ' · ' + esc(tx(c, 'readN').replace('{n}', Object.keys(n.readBy).length)) : '') : (n.readAt ? ' · ' + esc(tx(c, 'read')) : '')) : ''}</span></div></div>`; }).join('') : `<p class="cw-empty">${esc(tx(c, 'empty'))}</p>`}</div>
         <div class="cw-quick">${['q1', 'q2', 'q3', 'q4'].map((k) => `<button type="button" data-q="${esc(tx(c, k))}">${esc(tx(c, k))}</button>`).join('')}</div>
         <form class="cw-form" id="cw-form"><textarea id="cw-in" rows="2" placeholder="${esc(tx(c, 'ph'))}"></textarea><button type="submit" class="cw-send">${esc(tx(c, 'send'))}</button></form>`;
-      const th = document.getElementById('cw-thread'); if (th) th.scrollTop = th.scrollHeight;
+      const th = document.getElementById('cw-thread'); if (th) { if (_roomChanged || _wasBot || _grew) { th.scrollTop = th.scrollHeight; } else { th.scrollTop = _oldTop; } }
+      _cwSig = _sig; _cwCnt[cur] = ms.length; _cwLastCur = cur;
       const f = document.getElementById('cw-form'); const ta = document.getElementById('cw-in');
       if (draft[cur]) ta.value = draft[cur];
       ta.addEventListener('input', () => { draft[cur] = ta.value; });
@@ -157,11 +167,32 @@
   // 새 메시지 알림음
   function ding() { try { const ac = new (window.AudioContext || window.webkitAudioContext)(); const o = ac.createOscillator(); const g = ac.createGain(); o.frequency.value = 660; g.gain.value = 0.05; o.connect(g); g.connect(ac.destination); o.start(); setTimeout(() => { o.stop(); ac.close(); }, 160); } catch (e) { /* noop */ } }
   function titleBadge(n) { try { const cur0 = document.title.replace(/^\(\d+\)\s*/, ''); document.title = (n ? '(' + n + ') ' : '') + cur0; } catch (e) { /* noop */ } }
+  // 새 팀채팅 알림 배너 (상담원=자기 언어 / 관리자·팀장=원문+한국어 같이)
+  function cwBanner(n, p, c) {
+    try {
+      let el = document.getElementById('cw-banner');
+      if (!el) { el = document.createElement('div'); el.id = 'cw-banner'; document.body.appendChild(el); }
+      const name = esc(n.fromName || (p && p.title) || tx(c, 'newmsg'));
+      let msg;
+      if (c.kind === 'agent') {
+        const trMy = n.tr && (n.tr[c.lang] || n.tr[String(c.lang || '').split('-')[0]]);
+        msg = esc(String(trMy || n.text || '').replace(/\s+/g, ' ').slice(0, 70));
+      } else {
+        const ko = (n.tr && n.tr.ko) || '';
+        const orig = String(n.text || '').replace(/\s+/g, ' ');
+        msg = esc(orig.slice(0, 70)) + (ko && ko !== orig ? '<br><span style="opacity:.82">🇰🇷 ' + esc(String(ko).replace(/\s+/g, ' ').slice(0, 70)) + '</span>' : '');
+      }
+      el.innerHTML = '<div style="font-weight:700;margin-bottom:2px">💬 ' + name + '</div><div style="font-size:13px;line-height:1.45">' + msg + '</div>';
+      el.setAttribute('style', 'position:fixed;right:18px;bottom:92px;z-index:99999;max-width:min(88vw,340px);background:rgba(20,36,62,.95);color:#fff;padding:12px 14px;border-radius:13px;box-shadow:0 8px 28px rgba(0,0,0,.3);cursor:pointer;font-size:14px;line-height:1.45');
+      el.onclick = () => { try { el.remove(); } catch (e) { /* noop */ } if (window.LMChat && p) window.LMChat.open(p.id); };
+      clearTimeout(el._t); el._t = setTimeout(() => { try { el.remove(); } catch (e) { /* noop */ } }, 7000);
+    } catch (e) { /* noop */ }
+  }
   function checkNew() {
     const c = ctx(); if (!c) return;
-    const ps = peers(c); let newest = 0;
-    ps.forEach((p) => chats(p.id).forEach((n) => { if (!isMine(n, p) && !n.readAt && n.ts > newest) newest = n.ts; }));
-    if (newest > lastSeen) { if (lastSeen) ding(); lastSeen = newest; }
+    const ps = peers(c); let newest = 0, nMsg = null, nPeer = null;
+    ps.forEach((p) => chats(p.id).forEach((n) => { if (!isMine(n, p) && !seenBy(n, p) && n.ts > newest) { newest = n.ts; nMsg = n; nPeer = p; } }));
+    if (newest > lastSeen) { if (lastSeen && nMsg) { ding(); if (!open) cwBanner(nMsg, nPeer, c); } lastSeen = newest; }
     titleBadge(ps.reduce((a, p) => a + unreadOf(p), 0));
   }
   // 채팅창이 열려 있으면 2초마다 서버 확인 (실시간)

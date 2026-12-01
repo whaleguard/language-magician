@@ -151,13 +151,39 @@
   // 인쇄 시 화면 내용 대신 안내만
   try { const st = document.createElement('style'); st.textContent = '@media print { body > * { display: none !important; } body::after { content: "인쇄할 수 없는 화면입니다"; display: block; padding: 40px; font: 16px sans-serif; } }'; document.head.appendChild(st); } catch (e) {}
 
+  // 같은 화면을 다시 그릴 때(6초 동기화 등) 스크롤·커서·입력을 그대로 유지 — '화면 튀김' 방지
+  let _lastRenderHash = '';
+  function _captureScroll() {
+    const ae = document.activeElement;
+    return {
+      y: window.scrollY || 0,
+      ws: (document.querySelector('.ws-main') || {}).scrollTop,
+      ct: (document.querySelector('.content, .chat-scroll') || {}).scrollTop,
+      fid: ae && ae.id ? ae.id : null,
+      val: ae && ('value' in ae) ? ae.value : null,
+      ss: ae ? ae.selectionStart : null, se: ae ? ae.selectionEnd : null,
+    };
+  }
+  function _restoreScroll(sc) {
+    if (!sc) return;
+    try {
+      window.scrollTo(0, sc.y || 0);
+      const mn = document.querySelector('.ws-main'); if (mn && sc.ws != null) mn.scrollTop = sc.ws;
+      const ct = document.querySelector('.content, .chat-scroll'); if (ct && sc.ct != null) ct.scrollTop = sc.ct;
+      if (sc.fid) { const el = document.getElementById(sc.fid); if (el) { try { if (sc.val != null && ('value' in el) && !el.value) el.value = sc.val; el.focus({ preventScroll: true }); if (sc.ss != null && el.setSelectionRange) el.setSelectionRange(sc.ss, sc.se); } catch (e) { /* noop */ } } }
+    } catch (e) { /* noop */ }
+  }
   function render() {
     const r = route();
-    if (r.name === 'admin') { document.body.classList.add('is-admin'); const ar = window.Admin.render(r); applyWatermark(); return ar; }
+    const hash = location.hash || '#/';
+    const sameRoute = hash === _lastRenderHash;
+    const _sc = sameRoute ? _captureScroll() : null;
+    _lastRenderHash = hash;
+    if (r.name === 'admin') { document.body.classList.add('is-admin'); const ar = window.Admin.render(r); applyWatermark(); _restoreScroll(_sc); return ar; }
     document.body.classList.remove('is-admin');
     if (r.name === 'agent') return renderAgentLogin();
     const u = Store.me();
-    if (!u) return renderOnboarding();
+    if (!u) return renderAgentLogin();
     // 관리자 '직원 화면 보기'는 관리자 언어(한국어)로: 화면·번역 줄·지시 모두 한국어
     uiLang = Store.viewingAs() ? 'ko' : (u.lang || uiLang);
     document.documentElement.lang = uiLang === 'zh' ? 'zh-Hans' : uiLang;
@@ -171,7 +197,8 @@
       const c = cid && u.contacts.find((x) => x.id === cid);
       if (c) document.title = (POP ? '💬 ' : '') + c.nickname + ' · ' + appName(c.app) + ' — ' + t('brand');
     }
-    window.scrollTo(0, 0); const _mn = document.querySelector('.ws-main'); if (_mn) _mn.scrollTop = 0;
+    if (sameRoute) { _restoreScroll(_sc); }
+    else { window.scrollTo(0, 0); const _mn = document.querySelector('.ws-main'); if (_mn) _mn.scrollTop = 0; }
   }
 
   const WIDE = window.matchMedia('(min-width: 1100px)');
@@ -242,15 +269,23 @@
   document.addEventListener('click', (e) => { if (e.target.closest('#pop-main')) { e.preventDefault(); try { if (window.opener && !window.opener.closed) { window.opener.focus(); return; } } catch (x) {} window.open('app.html#/chat', 'lm_main'); } });
   // 다른 창(팝업·메인)에서 저장하면 이 창도 최신으로
   let syncPending = false;
-  const typing = () => { const a = document.activeElement; return a && (a.id === 'ch-input' || a.tagName === 'TEXTAREA' || a.tagName === 'INPUT') && a.value; };
+  const typing = () => {
+    const a = document.activeElement;
+    if (a && (a.id === 'ch-input' || a.tagName === 'TEXTAREA' || a.tagName === 'INPUT' || a.tagName === 'SELECT' || a.isContentEditable)) return true;
+    if (/^#\/contact-edit/.test(location.hash || '')) return true; // 폼 작성 중엔 재렌더 금지(입력 날아감 방지)
+    return false;
+  };
   window.addEventListener('storage', (e) => {
     if (e.key !== Store.KEY || Store.viewingAs()) return;
     Store.reload();
     if (typing()) { syncPending = true; return; }
     const sc = document.querySelector('.ws-main, .chat-scroll'); render();
   });
-  // 공용 서버에서 새 내용(다른 PC의 지시·팀·계정)이 오면 다시 그림
-  window.addEventListener('lm-sync', () => { if (Store.viewingAs()) return; if (typing() || document.querySelector('.sheet, dialog[open]')) { syncPending = true; return; } render(); });
+  // 공용 서버에서 새 내용(다른 PC의 지시·팀·계정)이 오면 다시 그림.
+  // 연속 동기화는 묶어서 한 번만 다시 그린다(화면 깜빡임/흔들림 완화).
+  let _syncRenderT = null;
+  function syncRender() { clearTimeout(_syncRenderT); _syncRenderT = setTimeout(() => { if (Store.viewingAs()) return; if (typing() || document.querySelector('.sheet, dialog[open]')) { syncPending = true; return; } render(); }, 900); }
+  window.addEventListener('lm-sync', () => { if (Store.viewingAs()) return; syncRender(); });
   try { Store.Sync.start(); } catch (e) { console.warn(e); }
   document.addEventListener('focusout', () => { if (syncPending && !typing()) { syncPending = false; setTimeout(render, 50); } });
 
@@ -397,11 +432,11 @@
   /* ================= 온보딩 ================= */
   // 기업용 상담원 로그인 (관리자·팀장이 만든 아이디·비밀번호)
   const AG_T = {
-    ko: { mkbtn: '계정 만들기', taken: '이미 쓰는 아이디입니다', made: '계정을 만들었습니다 · 다른 기기에서 「계정 로그인」으로 들어오세요', rule: '아이디는 영문·숫자 3자 이상, 비밀번호 4자 이상', myid: '내 아이디', sw2: '다른 계정으로 로그인', mk: '아이디 만들기 · 다른 기기에서도 내 대화를 그대로 이어서 쓸 수 있어요', seat: '등록된 자리(PC)에서만 로그인할 수 있습니다. 자리를 바꾸려면 팀장에게 「자리 초기화」를 요청하세요', kicked: '자리가 초기화되었거나 다른 자리에서 로그인되어 로그아웃되었습니다', nt: '새 지시가 도착했습니다', later: '나중에', t: '계정 로그인', s: '상담원은 회사(팀장)에게 받은 아이디로, 회원은 내가 만든 아이디로 로그인하세요.', id: '아이디', pw: '비밀번호', go: '로그인', back: '← 처음 화면', chk: '서버 확인 중…', bad: '비밀번호가 맞지 않습니다', none: '없는 아이디입니다. 팀장에게 확인하세요', off: '서버에 연결할 수 없습니다. 인터넷을 확인하세요', link: '계정 로그인 (상담원·회원 · 다른 기기에서 이어서)', ok: '로그인했습니다', sw: '상담원 계정으로 전환' },
-    zh: { mkbtn: '创建账号', taken: '账号已被使用', made: '账号已创建 · 在其他设备点「账号登录」即可', rule: '账号至少3位字母或数字，密码至少4位', myid: '我的账号', sw2: '登录其他账号', mk: '创建账号 · 换设备也能继续查看我的对话', seat: '只能在登记的座位（电脑）上登录。如需更换座位，请让组长「重置座位」', kicked: '座位已被重置或在其他座位登录，已自动退出', nt: '收到新的指示', later: '稍后', t: '账号登录', s: '客服请用公司（组长）提供的账号，会员请用自己创建的账号登录。', id: '账号', pw: '密码', go: '登录', back: '← 返回', chk: '正在连接服务器…', bad: '密码不正确', none: '账号不存在，请联系组长', off: '无法连接服务器，请检查网络', link: '账号登录（客服·会员 · 换设备继续使用）', ok: '已登录', sw: '切换到客服账号' },
-    ja: { mkbtn: 'アカウント作成', taken: 'そのIDは使われています', made: '作成しました・別の端末で「アカウントログイン」から入れます', rule: 'IDは英数字3文字以上、パスワード4文字以上', myid: '自分のID', sw2: '別のアカウントでログイン', mk: 'ID作成・別の端末でも会話をそのまま続けられます', seat: '登録された席（PC）でのみログインできます。席を変える場合はリーダーに「席リセット」を依頼してください', kicked: '席がリセットされたか、別の席でログインしたためログアウトしました', nt: '新しい指示が届きました', later: 'あとで', t: 'アカウントログイン', s: 'オペレーターは会社（リーダー）から受け取ったID、会員は自分で作ったIDでログインしてください。', id: 'ID', pw: 'パスワード', go: 'ログイン', back: '← 最初の画面', chk: 'サーバー確認中…', bad: 'パスワードが違います', none: 'IDがありません。リーダーに確認してください', off: 'サーバーに接続できません', link: 'アカウントログイン（オペレーター・会員・別端末で続き）', ok: 'ログインしました', sw: 'オペレーターアカウントに切替' },
-    vi: { mkbtn: 'Tạo tài khoản', taken: 'ID đã được dùng', made: 'Đã tạo tài khoản · trên máy khác chọn «Đăng nhập tài khoản»', rule: 'ID từ 3 ký tự chữ/số, mật khẩu từ 4 ký tự', myid: 'ID của tôi', sw2: 'Đăng nhập tài khoản khác', mk: 'Tạo ID · tiếp tục hội thoại trên máy khác', seat: 'Chỉ đăng nhập được tại chỗ ngồi (máy) đã đăng ký. Muốn đổi chỗ, hãy nhờ trưởng nhóm «đặt lại chỗ ngồi»', kicked: 'Chỗ ngồi đã được đặt lại hoặc đã đăng nhập ở máy khác nên bạn đã bị đăng xuất', nt: 'Có chỉ thị mới', later: 'Để sau', t: 'Đăng nhập tài khoản', s: 'Nhân viên dùng ID công ty cấp, thành viên dùng ID tự tạo.', id: 'ID', pw: 'Mật khẩu', go: 'Đăng nhập', back: '← Màn hình đầu', chk: 'Đang kiểm tra máy chủ…', bad: 'Sai mật khẩu', none: 'ID không tồn tại. Hãy hỏi trưởng nhóm', off: 'Không kết nối được máy chủ', link: 'Đăng nhập tài khoản (nhân viên · thành viên · tiếp tục trên máy khác)', ok: 'Đã đăng nhập', sw: 'Chuyển sang tài khoản nhân viên' },
-    en: { mkbtn: 'Create account', taken: 'That ID is taken', made: 'Account created · on another device choose “Account sign-in”', rule: 'ID: 3+ letters/numbers, password: 4+ characters', myid: 'My ID', sw2: 'Sign in to another account', mk: 'Create an ID · continue your chats on any device', seat: 'You can sign in only at your registered seat (PC). To move, ask your team leader to reset your seat', kicked: 'Signed out: your seat was reset or you signed in at another seat', nt: 'New instruction from your team', later: 'Later', t: 'Account sign-in', s: 'Agents use the ID from their company; members use the ID they created.', id: 'ID', pw: 'Password', go: 'Sign in', back: '← Back', chk: 'Checking server…', bad: 'Wrong password', none: 'No such ID. Ask your team leader', off: 'Cannot reach the server', link: 'Account sign-in (agents · members · continue on another device)', ok: 'Signed in', sw: 'Switch to agent account' },
+    ko: { mkbtn: '계정 만들기', taken: '이미 쓰는 아이디입니다', made: '계정을 만들었습니다 · 다른 기기에서 「계정 로그인」으로 들어오세요', rule: '아이디는 영문·숫자 3자 이상, 비밀번호 4자 이상', myid: '내 아이디', sw2: '다른 계정으로 로그인', mk: '아이디 만들기 · 다른 기기에서도 내 대화를 그대로 이어서 쓸 수 있어요', seat: '등록된 자리(PC)에서만 로그인할 수 있습니다. 자리를 바꾸려면 팀장에게 「자리 초기화」를 요청하세요', kicked: '자리가 초기화되었거나 다른 자리에서 로그인되어 로그아웃되었습니다', nt: '새 지시가 도착했습니다', later: '나중에', t: '계정 로그인', s: '회사(관리자·팀장)에게 받은 아이디로 로그인하세요.', id: '아이디', pw: '비밀번호', go: '로그인', back: '← 처음 화면', chk: '서버 확인 중…', bad: '비밀번호가 맞지 않습니다', none: '없는 아이디입니다. 팀장에게 확인하세요', off: '서버에 연결할 수 없습니다. 인터넷을 확인하세요', link: '계정 로그인 (상담원·회원 · 다른 기기에서 이어서)', ok: '로그인했습니다', sw: '상담원 계정으로 전환' },
+    zh: { mkbtn: '创建账号', taken: '账号已被使用', made: '账号已创建 · 在其他设备点「账号登录」即可', rule: '账号至少3位字母或数字，密码至少4位', myid: '我的账号', sw2: '登录其他账号', mk: '创建账号 · 换设备也能继续查看我的对话', seat: '只能在登记的座位（电脑）上登录。如需更换座位，请让组长「重置座位」', kicked: '座位已被重置或在其他座位登录，已自动退出', nt: '收到新的指示', later: '稍后', t: '账号登录', s: '请用公司（管理员·组长）提供的账号登录。', id: '账号', pw: '密码', go: '登录', back: '← 返回', chk: '正在连接服务器…', bad: '密码不正确', none: '账号不存在，请联系组长', off: '无法连接服务器，请检查网络', link: '账号登录（客服·会员 · 换设备继续使用）', ok: '已登录', sw: '切换到客服账号' },
+    ja: { mkbtn: 'アカウント作成', taken: 'そのIDは使われています', made: '作成しました・別の端末で「アカウントログイン」から入れます', rule: 'IDは英数字3文字以上、パスワード4文字以上', myid: '自分のID', sw2: '別のアカウントでログイン', mk: 'ID作成・別の端末でも会話をそのまま続けられます', seat: '登録された席（PC）でのみログインできます。席を変える場合はリーダーに「席リセット」を依頼してください', kicked: '席がリセットされたか、別の席でログインしたためログアウトしました', nt: '新しい指示が届きました', later: 'あとで', t: 'アカウントログイン', s: '会社（管理者・リーダー）から受け取ったIDでログインしてください。', id: 'ID', pw: 'パスワード', go: 'ログイン', back: '← 最初の画面', chk: 'サーバー確認中…', bad: 'パスワードが違います', none: 'IDがありません。リーダーに確認してください', off: 'サーバーに接続できません', link: 'アカウントログイン（オペレーター・会員・別端末で続き）', ok: 'ログインしました', sw: 'オペレーターアカウントに切替' },
+    vi: { mkbtn: 'Tạo tài khoản', taken: 'ID đã được dùng', made: 'Đã tạo tài khoản · trên máy khác chọn «Đăng nhập tài khoản»', rule: 'ID từ 3 ký tự chữ/số, mật khẩu từ 4 ký tự', myid: 'ID của tôi', sw2: 'Đăng nhập tài khoản khác', mk: 'Tạo ID · tiếp tục hội thoại trên máy khác', seat: 'Chỉ đăng nhập được tại chỗ ngồi (máy) đã đăng ký. Muốn đổi chỗ, hãy nhờ trưởng nhóm «đặt lại chỗ ngồi»', kicked: 'Chỗ ngồi đã được đặt lại hoặc đã đăng nhập ở máy khác nên bạn đã bị đăng xuất', nt: 'Có chỉ thị mới', later: 'Để sau', t: 'Đăng nhập tài khoản', s: 'Đăng nhập bằng ID do công ty (quản trị / trưởng nhóm) cấp.', id: 'ID', pw: 'Mật khẩu', go: 'Đăng nhập', back: '← Màn hình đầu', chk: 'Đang kiểm tra máy chủ…', bad: 'Sai mật khẩu', none: 'ID không tồn tại. Hãy hỏi trưởng nhóm', off: 'Không kết nối được máy chủ', link: 'Đăng nhập tài khoản (nhân viên · thành viên · tiếp tục trên máy khác)', ok: 'Đã đăng nhập', sw: 'Chuyển sang tài khoản nhân viên' },
+    en: { mkbtn: 'Create account', taken: 'That ID is taken', made: 'Account created · on another device choose “Account sign-in”', rule: 'ID: 3+ letters/numbers, password: 4+ characters', myid: 'My ID', sw2: 'Sign in to another account', mk: 'Create an ID · continue your chats on any device', seat: 'You can sign in only at your registered seat (PC). To move, ask your team leader to reset your seat', kicked: 'Signed out: your seat was reset or you signed in at another seat', nt: 'New instruction from your team', later: 'Later', t: 'Account sign-in', s: 'Sign in with the ID issued by your company (admin / team leader).', id: 'ID', pw: 'Password', go: 'Sign in', back: '← Back', chk: 'Checking server…', bad: 'Wrong password', none: 'No such ID. Ask your team leader', off: 'Cannot reach the server', link: 'Account sign-in (agents · members · continue on another device)', ok: 'Signed in', sw: 'Switch to agent account' },
   };
   const agT = (k) => (AG_T[uiLang] || AG_T.en)[k];
   // 다른 PC의 팀장·관리자가 보낸 지시를 바로 창으로 띄움
@@ -414,7 +449,7 @@
     const n = list[list.length - 1]; const my = u.lang || uiLang;
     const body = (n.tr && (n.tr[my] || n.tr[uiLang])) || n.text;
     try { localStorage.setItem('lm_popped_' + u.id, JSON.stringify(seen.concat(list.map((x) => x.id)).slice(-300))); } catch (e) { /* noop */ }
-    try { const ac = new (window.AudioContext || window.webkitAudioContext)(); const o = ac.createOscillator(); const g = ac.createGain(); o.frequency.value = 880; g.gain.value = 0.06; o.connect(g); g.connect(ac.destination); o.start(); setTimeout(() => { o.stop(); ac.close(); }, 220); } catch (e) { /* noop */ }
+    if (notifSoundOn()) { try { const ac = new (window.AudioContext || window.webkitAudioContext)(); const o = ac.createOscillator(); const g = ac.createGain(); o.frequency.value = 880; g.gain.value = 0.06; o.connect(g); g.connect(ac.destination); o.start(); setTimeout(() => { o.stop(); ac.close(); }, 220); } catch (e) { /* noop */ } }
     sheet(`<div class="stack notice-pop ${n.kind === 'warning' ? 'warn' : ''}"><h2>📩 ${esc(agT('nt'))}${list.length > 1 ? ' <span class="badge">' + list.length + '</span>' : ''}</h2>
       <p class="small muted">${esc(n.fromName || '')}${n.due ? ' · ⏰ ' + esc(n.due) : ''}</p>
       <div class="card" style="white-space:pre-wrap;font-size:16px;line-height:1.55">${esc(body)}</div>
@@ -424,6 +459,76 @@
       el.querySelector('#np-open').addEventListener('click', closeSheet);
     });
   }
+  /* ---------- 새 메시지 인앱 알림 (카톡/라인식 묶음 배너 · 클릭 시 이동) ---------- */
+  function notifSoundOn() { try { const u = Store.me(); return !!(u && u.settings && u.settings.notif && u.settings.notif.sound === true); } catch (e) { return false; } }
+  const msgNotif = { seen: null, scope: '', queue: [], timer: null, dismissT: null };
+  function msgNotifScan(adm) {
+    const map = new Map();
+    const trKo = (m) => (m.trs && (m.trs['ko|in'] || m.trs['ko|out'])) || (m.trLang === 'ko' ? m.translation : '') || '';
+    if (adm) {
+      const us = (Store.db && Store.db.users) ? Object.values(Store.db.users) : [];
+      us.forEach((u) => { if (!u || !u.messages) return; u.messages.forEach((m) => { map.set(m.id, { uid: u.id, name: u.nickname, cid: m.contactId || '', mid: m.id, text: m.text || '', lang: m.lang || '', tr: trKo(m), ts: m.ts }); }); });
+    } else {
+      const u = Store.me(); if (!u) return map;
+      (u.messages || []).forEach((m) => { if (m.dir === 'in') map.set(m.id, { uid: u.id, name: (u.contacts.find((c) => c.id === m.contactId) || {}).nickname || '', cid: m.contactId || '', mid: m.id, text: m.text || '', lang: m.lang || '', tr: trKo(m), ts: m.ts }); });
+    }
+    return map;
+  }
+  function msgNotifCheck() {
+    try {
+      if (Store.viewingAs()) return;
+      const adm = /^#\/admin/.test(location.hash || '');
+      const scope = adm ? 'admin' : 'user';
+      const cur = msgNotifScan(adm);
+      if (msgNotif.seen === null || msgNotif.scope !== scope) { msgNotif.scope = scope; msgNotif.seen = new Set(cur.keys()); return; }
+      const now = Date.now(); const fresh = [];
+      cur.forEach((v, k) => { if (!msgNotif.seen.has(k)) { msgNotif.seen.add(k); if (now - (v.ts || 0) < 15 * 60000) fresh.push(v); } });
+      if (!fresh.length) return;
+      const q = (route().q) || {};
+      const openCid = adm ? q.c : helperState.contactId;
+      const openU = adm ? q.u : (Store.me() || {}).id;
+      const items = fresh.filter((v) => !(String(v.cid) === String(openCid || '') && String(v.uid) === String(openU || '') && document.hasFocus() && !document.hidden));
+      if (!items.length) return;
+      msgNotif.queue.push(...items);
+      clearTimeout(msgNotif.timer);
+      msgNotif.timer = setTimeout(showMsgBanner, 2200);
+    } catch (e) { /* noop */ }
+  }
+  function showMsgBanner() {
+    const items = msgNotif.queue.slice(); msgNotif.queue = [];
+    if (!items.length) return;
+    const adm = /^#\/admin/.test(location.hash || '');
+    const n = items.length; let title, target;
+    if (n === 1) {
+      const it = items[0]; const who = esc(it.name || '상대');
+      const prev = esc(String(it.text || '').replace(/\s+/g, ' ').slice(0, 50));
+      if (adm) {
+        const ko = String(it.tr || '').replace(/\s+/g, ' ').slice(0, 50);
+        const koLine = (ko && ko !== it.text) ? `<br><span class="mn-ko" style="opacity:.85">🇰🇷 ${esc(ko)}</span>` : (it.lang && it.lang !== 'ko' && it.text ? '<br><span class="mn-ko" style="opacity:.6">🇰🇷 …</span>' : '');
+        title = `💬 <b>${who}</b><br>${prev}${koLine}`;
+        if (!ko && it.lang && it.lang !== 'ko' && it.text) { Engine.translate(it.text, 'ko', it.lang).then((r) => { const el = document.getElementById('msg-notif'); const s = el && el.querySelector('.mn-ko'); if (s && r && r.text) s.textContent = '🇰🇷 ' + String(r.text).replace(/\s+/g, ' ').slice(0, 50); }).catch(() => {}); }
+      } else {
+        title = `💬 <b>${who}</b> · ${prev}`;
+      }
+      target = adm ? `#/admin/monitor?u=${encodeURIComponent(it.uid)}&c=${encodeURIComponent(it.cid)}&m=${encodeURIComponent(it.mid)}` : `#/chat/${encodeURIComponent(it.cid)}`;
+    } else {
+      const names = [...new Set(items.map((x) => x.name).filter(Boolean))].slice(0, 3).map(esc).join(', ');
+      title = `💬 ${esc(({ ko: '새 메시지', zh: '新消息', ja: '新着メッセージ', vi: 'Tin mới', en: 'New messages' })[uiLang] || 'New messages')} ${n}${uiLang === 'ko' ? '건' : ''}${names ? ' · ' + names : ''}`;
+      target = adm ? '#/admin/monitor' : '#/chat';
+    }
+    let el = document.getElementById('msg-notif');
+    if (!el) { el = document.createElement('div'); el.id = 'msg-notif'; document.body.appendChild(el); }
+    el.setAttribute('style', 'position:fixed;left:50%;transform:translateX(-50%);bottom:84px;z-index:9999;max-width:min(92vw,440px);background:rgba(20,36,62,.92);color:#fff;padding:11px 15px;border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.28);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);cursor:pointer;font-size:14px;line-height:1.4;display:flex;gap:10px;align-items:center;animation:none');
+    el.innerHTML = `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${title}</span><span style="opacity:.75;font-size:12px;white-space:nowrap">${esc(adm ? (({ ko: '모니터 열기', zh: '打开监控', ja: 'モニター', vi: 'Mở', en: 'Open' })[uiLang] || 'Open') : (({ ko: '대화 열기', zh: '打开对话', ja: '開く', vi: 'Mở', en: 'Open' })[uiLang] || 'Open'))} →</span>`;
+    el.onclick = () => { try { el.remove(); } catch (e) { /* noop */ } location.hash = target; };
+    if (notifSoundOn()) { try { const ac = new (window.AudioContext || window.webkitAudioContext)(); const o = ac.createOscillator(); const g = ac.createGain(); o.frequency.value = 760; g.gain.value = 0.04; o.connect(g); g.connect(ac.destination); o.start(); setTimeout(() => { o.stop(); ac.close(); }, 160); } catch (e) { /* noop */ } }
+    clearTimeout(msgNotif.dismissT);
+    msgNotif.dismissT = setTimeout(() => { const x = document.getElementById('msg-notif'); if (x) x.remove(); }, 6500);
+  }
+  window.addEventListener('lm-sync', () => { setTimeout(msgNotifCheck, 400); });
+  window.addEventListener('storage', (e) => { if (e.key === Store.KEY) setTimeout(msgNotifCheck, 400); });
+  setTimeout(() => { try { msgNotifCheck(); } catch (e) { /* noop */ } }, 1800);
+
   // 내 자리가 아니게 되면(초기화·다른 자리 로그인) 즉시 로그아웃
   function seatGuard() {
     const u = Store.me(); if (!u || !u.agent || u.leaderOf || Store.viewingAs() || /^#\/admin/.test(location.hash)) return false;
@@ -475,11 +580,10 @@
   function renderAgentLogin() {
     document.body.classList.remove('is-admin');
     $app.innerHTML = `<div class="screen"><header class="top row"><span class="brand"><img class="brand-img" src="assets/lm-mark.png" alt="LM">${esc(t('brand'))}</span></header>
-      <div class="content stack-lg login-wrap">${testPanel(uiLang)}<div class="login-main"><form class="card stack" id="ag-form"><h1>${esc(agT('t'))}</h1><p class="small muted">${esc(agT('s'))}</p>
+      <div class="content stack-lg login-wrap"><div class="login-main"><form class="card stack" id="ag-form"><h1>${esc(agT('t'))}</h1><p class="small muted">${esc(agT('s'))}</p>
         <label class="stack-xs"><span class="label">${esc(agT('id'))}</span><input class="field" name="id" autocomplete="username" autocapitalize="off" required></label>
         <label class="stack-xs"><span class="label">${esc(agT('pw'))}</span><input class="field" name="pin" type="password" autocomplete="current-password" required></label>
-        <button class="btn full" type="submit">${esc(agT('go'))}</button></form><a class="link" href="#/home">${esc(agT('back'))}</a></div></div></div>`;
-    applyTestLogin('agent', 'ag-form');
+        <button class="btn full" type="submit">${esc(agT('go'))}</button></form></div></div></div>`;
     document.getElementById('ag-form').addEventListener('submit', async (e) => {
       e.preventDefault(); const f = new FormData(e.target); const bt = e.target.querySelector('button'); bt.disabled = true; bt.textContent = agT('chk');
       let u = null; let res = null;
@@ -914,32 +1018,31 @@
     // OCR 안전장치: 큰 이미지는 토큰·속도 낭비 → 긴 변 1600px로 리사이즈
     const shot = await shrinkImage(file, 1600).catch(() => file);
 
-    // 1) 무료 OCR 먼저
-    let text = '', conf = 0, ok = false;
+    const PROMPT = 'This is a screenshot of a chat (often a photo of a screen). Transcribe EVERY chat message exactly as written, in its original language, one message per line, from oldest (top) to newest (bottom). Keep each message on its own separate line and keep the original order — never merge two messages into one line. Prefix each message from the other person (left side / avatar) with "THEM: " and each from the phone owner (right side / colored bubble) with "ME: ". Do not translate, do not summarize, do not add anything. Skip timestamps, dates, read receipts and system notices. Output only the transcript.';
+    let text = '';
+
+    // 1) AI 키가 있으면 gpt-4o 비전 먼저 — 모니터 사진·여러 줄도 정확히, 줄 순서 유지
+    if (cfg.key) {
+      try {
+        const b64 = await fileToB64(shot);
+        const vtext = await Engine.visionCall(b64, (shot.type || 'image/png'), PROMPT);
+        const lines = vtext.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => /^THEM:/i.test(l) ? { dir: 'in', text: l.replace(/^THEM:\s*/i, '') } : /^ME:/i.test(l) ? { dir: 'out', text: l.replace(/^ME:\s*/i, '') } : null).filter(Boolean);
+        if (lines.length >= 2) { note.textContent = t('ocr_done'); helperState.source = 'ocr'; return { lines }; }
+        if (lines.length === 1) { target.value = lines[0].text; helperState.text = lines[0].text; note.textContent = t('ocr_done'); helperState.source = 'ocr'; return; }
+        if (vtext.trim()) { target.value = vtext.trim(); helperState.text = vtext.trim(); note.textContent = t('ocr_done'); helperState.source = 'ocr'; return; }
+      } catch (e) { /* 비전 실패 → 무료 OCR로 폴백 */ }
+    }
+
+    // 2) 무료 OCR(Tesseract) — AI 키 없거나 비전 실패 시
     try {
       if (!window.Tesseract) await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js');
       const langs = [langMap[c ? c.lang : 'en'] || 'eng', langMap[uiLang] || 'eng', 'eng'].filter((x, i, a) => a.indexOf(x) === i).join('+');
       const res = await window.Tesseract.recognize(shot, langs);
       text = (res.data.text || '').replace(/[ \t]+\n/g, '\n').replace(/\n{2,}/g, '\n').trim();
-      conf = res.data.confidence || 0;
       if (/chi|jpn/.test(langs)) text = text.replace(/([぀-ヿ一-鿿])\s+(?=[぀-ヿ一-鿿])/g, '$1');
-      ok = text.replace(/\s/g, '').length >= 4 && conf >= 72; // 신뢰도 충분 + 글자 있음
-    } catch (e) { ok = false; }
+    } catch (e) { /* noop */ }
 
-    // 2) 무료 OCR 실패/저품질 → GPT 비전 폴백 (AI 키 있을 때만)
-    if (!ok && cfg.key) {
-      try {
-        const PROMPT = 'Transcribe the chat messages in this screenshot exactly, one message per line, oldest first. Prefix messages from the other person (usually left side, with avatar/name) with "THEM: " and from the phone owner (usually right side, colored bubbles) with "ME: ". Skip timestamps, dates and system notices. Output only the transcript.';
-        const b64 = await fileToB64(shot);
-        const vtext = await Engine.visionCall(b64, (shot.type || 'image/png'), PROMPT);
-        const lines = vtext.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => /^THEM:/i.test(l) ? { dir: 'in', text: l.replace(/^THEM:\s*/i, '') } : /^ME:/i.test(l) ? { dir: 'out', text: l.replace(/^ME:\s*/i, '') } : null).filter(Boolean);
-        if (lines.length >= 2) { note.textContent = t('ocr_done'); helperState.source = 'ocr'; return { lines }; }
-        if (lines.length === 1) { text = lines[0].text; }
-        else if (vtext.trim()) { text = vtext.trim(); }
-      } catch (e) { /* vision 실패 → 아래에서 무료 OCR 결과라도 사용 */ }
-    }
-
-    // 3) 결과 반영 (무료 OCR 결과 또는 vision 단일줄)
+    // 3) 결과 반영
     if (text.trim()) {
       target.value = text.trim(); helperState.text = text.trim();
       note.textContent = t('ocr_done'); helperState.source = 'ocr';
@@ -1000,6 +1103,9 @@
 
   /* ---------- 받은 말 분석 ---------- */
   function myL(c) { return (c && c.myLang) || uiLang; }
+  // 받는 언어(받은 말을 이 언어로) · 내보내는 언어(보낼 말을 이 언어로) — 없으면 기본값
+  function recvL(c) { return (c && c.recvLang) || myL(c); }
+  function sendL(c) { return (c && c.sendLang) || (c ? c.lang : (uiLang === 'en' ? 'ko' : 'en')); }
   function pickReplySet(intents, c, text) {
     if (text && Engine.isJunk(text)) return 'unclear';
     const biz = c && (['business', 'customer'].includes(c.relation) || c.tone === 'business');
@@ -1023,7 +1129,7 @@
   }
 
   async function analyzeIncoming(c, text, opts) {
-    const ML = myL(c); const RL = REPLIES[ML] ? ML : uiLang;
+    const ML = recvL(c); const RL = REPLIES[ML] ? ML : uiLang;
     const u = Store.me();
     const from = Engine.detect(text);
     const history = c ? Store.messagesOf(c.id).filter((x) => !(opts && opts.existing) || x.ts < opts.existing.ts) : [];
@@ -1091,7 +1197,7 @@
     // 지난 대화 기억
     res.recall = c ? Engine.recall({ text, textTranslated: res.translation, dir: 'in', messages: history, promises: u.promises.filter((p) => p.contactId === c.id) }) : null;
     // 답장 초안
-    const target = c ? c.lang : from;
+    const target = c ? sendL(c) : from;
     let replies = [];
     if (ai && Array.isArray(ai.replies) && ai.replies.length) {
       replies = ai.replies.slice(0, 6).map((r) => ({ label: r.label, text: r.text, meaning: r.meaning, src: r.meaning }));
@@ -1443,7 +1549,7 @@
   const COACH_EXTRA = {"ko": {"fam_new": ["자기소개와 함께 가족 안부를 먼저 물어보세요. 호칭을 확인해 두면 좋아요.", "처음부터 반말이나 사적인 질문", "안녕하세요, 처음 인사드려요. 어떻게 불러 드리면 될까요?"], "fam_close": ["명절·생일을 챙기고 사진이나 소식을 가볍게 나누세요.", "집안일·돈 문제에 먼저 끼어들기", "오늘 사진 보니까 다들 건강해 보여서 좋아요!"], "fam_core": ["고마움을 자주 표현하고 어려울 때 먼저 연락하세요.", "오랜 연락 끊김, 섭섭한 일 쌓아두기", "늘 챙겨 줘서 고마워요. 이번 주말에 전화할게요."], "col_new": ["인사와 함께 담당 업무를 짧게 소개하고 도움을 청하세요.", "첫날부터 사적인 이야기나 불만", "안녕하세요, 이번에 함께 일하게 된 ○○입니다. 잘 부탁드려요!"], "col_team": ["일정·담당·결과를 정리해 공유하고 감사 표현을 잊지 마세요.", "말로만 약속하고 기록 안 남기기", "오늘 회의 내용 정리해서 공유드릴게요. 도와주셔서 감사해요."], "col_trust": ["성과를 함께 나누고 상대 의견을 먼저 물어보세요.", "공을 혼자 가져가기, 뒷말", "덕분에 일정 안에 끝났어요. 다음 건도 같이 해요!"], "cs_first": ["인사 후 문의 내용을 한 줄로 확인하고 처리 예정 시간을 알려 주세요.", "확인 없이 추측으로 답하기", "문의 감사합니다. ○○ 건 맞으시죠? 오늘 오후 3시까지 안내드리겠습니다."], "cs_ongoing": ["진행 상황을 먼저 알리고 다음 단계와 시간을 분명히 하세요.", "답 없이 기다리게 하기, 책임 미루기", "현재 ○○까지 진행됐고, 내일 오전에 결과를 알려드릴게요."], "cs_loyal": ["감사 인사와 함께 맞춤 혜택이나 새 소식을 전하세요.", "같은 안내 반복, 형식적인 답변", "늘 이용해 주셔서 감사합니다. 이번에 새로 나온 ○○도 안내드릴게요."], "ex_start": ["목표·시간·방식을 먼저 정하고 서로의 언어를 반반 쓰세요.", "한쪽 언어만 쓰기, 지나친 교정", "반가워요! 30분은 한국어, 30분은 중국어로 할까요?"], "ex_regular": ["틀린 표현은 부드럽게 고쳐 주고 새 표현을 하나씩 가르쳐 주세요.", "상대 실수 비웃기, 약속 자주 미루기", "오늘 배운 표현 정말 유용했어요! 다음 주에도 같은 시간 괜찮아요?"], "ex_friend": ["공부 외 일상도 나누고 영상통화로 가볍게 수다를 제안하세요.", "공부만 고집하기", "이번엔 공부 말고 영상통화로 수다 떨어요!"], "aq_new": ["밝게 인사하고 짧은 안부로 시작하세요.", "처음부터 사적인 질문", "안녕하세요! 옆집에 사는 ○○예요. 잘 부탁드려요."], "aq_regular": ["날씨·동네 소식 같은 가벼운 대화를 이어가세요.", "소음·불만을 감정적으로 말하기", "요즘 날씨 많이 추워졌죠? 감기 조심하세요!"], "aq_close": ["작은 나눔이나 도움을 주고받으세요.", "부탁만 하고 답례 없기", "지난번 도와주셔서 감사해요. 이거 조금 나눠 드려요!"]}, "en": {"fam_new": ["Introduce yourself and ask after the family; check how to address them.", "Being too casual or personal at first", "Hello, nice to meet you! How should I address you?"], "fam_close": ["Remember holidays and birthdays; share small news and photos.", "Getting into money or family disputes", "Everyone looks so well in today’s photos!"], "fam_core": ["Thank them often and reach out first when things are hard.", "Long silences, bottling up hurt feelings", "Thanks for always looking out for me. I’ll call this weekend."], "col_new": ["Say hello, introduce your role briefly and ask for help.", "Personal talk or complaints on day one", "Hi, I’m ○○, I’ll be working with you. Looking forward to it!"], "col_team": ["Share schedules, owners and results in writing, and say thanks.", "Verbal promises with no record", "I’ll send a summary of today’s meeting. Thanks for your help."], "col_trust": ["Share credit and ask for their opinion first.", "Taking all the credit, gossip", "We finished on time thanks to you. Let’s team up again!"], "cs_first": ["Greet, confirm the request in one line and give a time for the answer.", "Guessing without checking", "Thanks for reaching out. This is about ○○, right? I’ll get back to you by 3pm today."], "cs_ongoing": ["Update them first and make the next step and time clear.", "Leaving them waiting, passing the buck", "We’ve completed ○○; I’ll share the result tomorrow morning."], "cs_loyal": ["Thank them and share tailored offers or news.", "Repeating the same canned replies", "Thank you for always choosing us. Let me tell you about our new ○○."], "ex_start": ["Agree on goals, time and format; use both languages half and half.", "Using only one language, over-correcting", "Nice to meet you! 30 minutes in English, 30 in Korean?"], "ex_regular": ["Correct gently and teach one new expression each time.", "Laughing at mistakes, frequent rescheduling", "That expression was so useful! Same time next week?"], "ex_friend": ["Share everyday life too and suggest a casual video call chat.", "Insisting on study only", "No studying this time — want to just chat on a video call?"], "aq_new": ["Greet warmly and start with a short hello.", "Personal questions right away", "Hi! I’m ○○ from next door. Nice to meet you."], "aq_regular": ["Keep light chats about weather or the neighborhood.", "Raising complaints emotionally", "It’s gotten cold lately, hasn’t it? Stay warm!"], "aq_close": ["Share small favors and help.", "Only asking, never returning favors", "Thanks for helping last time — here’s a little something!"]}, "zh": {"fam_new": ["先自我介绍并问候家人，确认怎么称呼。", "一开始就太随意或问私事", "您好，初次问候。我该怎么称呼您呢？"], "fam_close": ["记得节日和生日，分享一些近况和照片。", "插手家务事或钱的问题", "看今天的照片大家都很健康，真好！"], "fam_core": ["常表达感谢，困难时主动联系。", "长时间不联系、把委屈憋在心里", "谢谢你一直照顾我，这周末给你打电话。"], "col_new": ["打招呼并简单介绍负责的工作，请对方多指教。", "第一天就聊私事或抱怨", "您好，我是这次一起工作的○○，请多关照！"], "col_team": ["把日程、负责人和结果整理分享，别忘了道谢。", "只口头约定不留记录", "我把今天的会议内容整理后发给您，谢谢帮忙。"], "col_trust": ["一起分享成果，先听对方意见。", "独占功劳、背后议论", "多亏你按时完成了，下次也一起做吧！"], "cs_first": ["问候后用一句话确认问题，并告知处理时间。", "不确认就凭猜测回答", "感谢咨询，是关于○○的问题对吗？今天下午3点前回复您。"], "cs_ongoing": ["先告知进度，明确下一步和时间。", "让客户空等、推卸责任", "目前已处理到○○，明天上午告诉您结果。"], "cs_loyal": ["表达感谢并介绍专属优惠或新消息。", "重复同样的套话", "感谢您一直以来的支持，也给您介绍一下新推出的○○。"], "ex_start": ["先定好目标、时间和方式，双方语言各用一半。", "只用一种语言、纠正过度", "很高兴认识你！30分钟中文、30分钟韩语，好吗？"], "ex_regular": ["温和地纠正，每次教一个新表达。", "嘲笑对方的错误、常常改约", "今天学的表达很有用！下周同一时间可以吗？"], "ex_friend": ["也分享日常生活，提议用视频轻松聊聊。", "只坚持学习", "这次不学习了，视频聊聊天吧？"], "aq_new": ["热情打招呼，从简短问候开始。", "一开始就问私事", "你好！我是住隔壁的○○，请多关照。"], "aq_regular": ["聊聊天气、小区消息之类轻松的话题。", "情绪化地抱怨噪音", "最近天气变冷了吧？注意别感冒！"], "aq_close": ["互相分享和帮助。", "只请求不回礼", "上次谢谢你帮忙，这个分你一点！"]}, "ja": {"fam_new": ["自己紹介とともに家族の様子を尋ね、呼び方を確認しましょう。", "最初からタメ口やプライベートな質問", "はじめまして。どうお呼びすればいいですか？"], "fam_close": ["お祝い事や誕生日を大切にし、近況や写真を気軽に共有。", "家庭やお金の問題に口を出す", "今日の写真、皆さん元気そうで嬉しいです！"], "fam_core": ["感謝をよく伝え、困ったときは自分から連絡を。", "長い音信不通、不満をためこむ", "いつもありがとう。今週末電話するね。"], "col_new": ["あいさつと担当業務を短く紹介し、助けを求めましょう。", "初日から私的な話や不満", "はじめまして、今回ご一緒する○○です。よろしくお願いします！"], "col_team": ["日程・担当・結果をまとめて共有し、感謝も忘れずに。", "口約束だけで記録を残さない", "今日の会議内容をまとめて共有します。ありがとうございました。"], "col_trust": ["成果を分かち合い、相手の意見を先に聞く。", "手柄の独り占め、陰口", "おかげで期限内に終わりました。次も一緒にやりましょう！"], "cs_first": ["あいさつ後、内容を一行で確認し回答予定時刻を伝える。", "確認せず推測で答える", "お問い合わせありがとうございます。○○の件でよろしいですか？本日15時までにご案内します。"], "cs_ongoing": ["進捗を先に伝え、次の段階と時刻を明確に。", "待たせる、責任を回す", "現在○○まで進んでおり、明日午前に結果をお知らせします。"], "cs_loyal": ["感謝とともに特典や新情報を伝える。", "同じ案内の繰り返し", "いつもご利用ありがとうございます。新しい○○もご案内します。"], "ex_start": ["目標・時間・やり方を決め、お互いの言語を半分ずつ。", "片方の言語だけ、直しすぎ", "はじめまして！30分は日本語、30分は韓国語にしましょうか？"], "ex_regular": ["間違いはやさしく直し、毎回新しい表現を一つ。", "ミスを笑う、予定をよく変える", "今日の表現すごく役立ちました！来週も同じ時間で大丈夫？"], "ex_friend": ["勉強以外の日常も話し、ビデオ通話で気軽なおしゃべりを提案。", "勉強だけにこだわる", "今回は勉強じゃなくて、ビデオ通話でおしゃべりしない？"], "aq_new": ["明るくあいさつし、短い声かけから。", "いきなりプライベートな質問", "こんにちは！隣に住む○○です。よろしくお願いします。"], "aq_regular": ["天気や近所の話など軽い会話を続ける。", "騒音などを感情的に伝える", "最近寒くなりましたね。風邪に気をつけて！"], "aq_close": ["ちょっとしたお裾分けや手助けを。", "頼むだけでお返しなし", "この前はありがとうございました。少しですがどうぞ！"]}, "vi": {"fam_new": ["Giới thiệu bản thân, hỏi thăm gia đình và xác nhận cách xưng hô.", "Quá suồng sã hoặc hỏi chuyện riêng ngay", "Xin chào, lần đầu chào hỏi. Con nên gọi thế nào ạ?"], "fam_close": ["Nhớ ngày lễ, sinh nhật; chia sẻ tin tức, ảnh nhẹ nhàng.", "Xen vào chuyện tiền bạc, gia đình", "Xem ảnh hôm nay thấy mọi người khỏe, vui quá!"], "fam_core": ["Thường xuyên cảm ơn, chủ động liên lạc khi khó khăn.", "Mất liên lạc lâu, giữ ấm ức trong lòng", "Cảm ơn vì luôn quan tâm. Cuối tuần mình gọi nhé."], "col_new": ["Chào hỏi, giới thiệu ngắn công việc và nhờ giúp đỡ.", "Nói chuyện riêng hay phàn nàn ngày đầu", "Xin chào, mình là ○○, rất mong được làm việc cùng!"], "col_team": ["Tóm tắt lịch, người phụ trách, kết quả và cảm ơn.", "Hứa miệng không ghi lại", "Mình sẽ gửi tóm tắt cuộc họp hôm nay. Cảm ơn bạn đã giúp."], "col_trust": ["Chia sẻ thành quả, hỏi ý kiến đối phương trước.", "Nhận hết công, nói sau lưng", "Nhờ bạn mà xong đúng hạn. Lần sau cùng làm nhé!"], "cs_first": ["Chào, xác nhận yêu cầu trong một câu và báo thời gian trả lời.", "Trả lời theo phỏng đoán", "Cảm ơn anh/chị đã liên hệ. Có phải về ○○ không ạ? Trước 3 giờ chiều nay em sẽ phản hồi."], "cs_ongoing": ["Chủ động báo tiến độ, nói rõ bước tiếp và thời gian.", "Để khách chờ, đùn đẩy trách nhiệm", "Hiện đã xử lý đến ○○, sáng mai em báo kết quả ạ."], "cs_loyal": ["Cảm ơn và giới thiệu ưu đãi, tin mới phù hợp.", "Lặp lại câu trả lời rập khuôn", "Cảm ơn anh/chị luôn ủng hộ. Em xin giới thiệu ○○ mới ạ."], "ex_start": ["Thống nhất mục tiêu, thời gian, cách học; dùng mỗi ngôn ngữ một nửa.", "Chỉ dùng một ngôn ngữ, sửa quá nhiều", "Rất vui được làm quen! 30 phút tiếng Việt, 30 phút tiếng Hàn nhé?"], "ex_regular": ["Sửa lỗi nhẹ nhàng, mỗi lần dạy một cách nói mới.", "Cười lỗi sai, hay đổi lịch", "Cách nói hôm nay hữu ích quá! Tuần sau cùng giờ được không?"], "ex_friend": ["Chia sẻ cả đời sống, rủ gọi video trò chuyện thoải mái.", "Chỉ khăng khăng học", "Lần này không học nữa, gọi video tán gẫu nhé?"], "aq_new": ["Chào hỏi vui vẻ, bắt đầu bằng lời thăm hỏi ngắn.", "Hỏi chuyện riêng ngay", "Chào bạn! Mình là ○○ ở nhà bên cạnh."], "aq_regular": ["Nói chuyện nhẹ về thời tiết, tin khu phố.", "Phàn nàn tiếng ồn một cách nóng nảy", "Dạo này trời lạnh rồi nhỉ? Giữ ấm nhé!"], "aq_close": ["Chia sẻ, giúp đỡ nhau những việc nhỏ.", "Chỉ nhờ vả mà không đáp lễ", "Cảm ơn lần trước đã giúp, chút quà nhỏ tặng bạn!"]}};
   Object.keys(COACH_EXTRA).forEach((l) => { if (COACH[l]) Object.assign(COACH[l], COACH_EXTRA[l]); });
   const REL_ALL = ['romance', 'friend', 'business', 'family', 'colleague', 'customer', 'exchange', 'acquaint'];
-  const chatState = { dirOverride: null, draft: {}, open: {}, limit: 40, needOnly: false, prepared: {}, auto: {}, infoOpen: true, tone: 'basic', emoji: 'none' };
+  const chatState = { dirOverride: null, draft: {}, open: {}, limit: 40, needOnly: false, prepared: {}, auto: {}, infoOpen: true, tone: 'basic', emoji: 'none', scrollCid: null, cnt: {} };
 
   function renderChat(r) {
     const u = Store.me();
@@ -1457,6 +1563,11 @@
     if (id !== 'none' && !c) return renderChatPicker();
     if (c && chatState.lastCid !== c.id) { if (chatState.lastCid) chatState.infoOpen = true; chatState.lastCid = c.id; }
     helperState.contactId = c ? c.id : null;
+    // 스크롤 보존: 다시 그리기 전 현재 위치/바닥 여부 기록 (배경 재렌더 때 위로 튕김 방지)
+    const _scEl0 = document.querySelector('.ws-main');
+    const _scPrev = _scEl0 ? _scEl0.scrollTop : (window.scrollY || window.pageYOffset || 0);
+    const _scGap0 = _scEl0 ? (_scEl0.scrollHeight - _scEl0.scrollTop - _scEl0.clientHeight) : (document.documentElement.scrollHeight - (window.scrollY || 0) - window.innerHeight);
+    const _wasBottom = (chatState.scrollCid !== id) ? true : (_scGap0 < 140);
     const ms = c ? Store.messagesOf(c.id) : u.messages.filter((m) => !m.contactId).sort((a, b) => a.ts - b.ts);
     const jump = r.q && r.q.m ? ms.findIndex((m) => m.id === r.q.m) : -1;
     if (jump >= 0 && ms.length - jump > chatState.limit) chatState.limit = ms.length - jump + 5;
@@ -1469,9 +1580,9 @@
     const st = c ? convStatus(ms) : null;
     let lastDay = '';
     const threadHtml = shown.map((m) => { const d = new Date(m.ts); const dk = d.toDateString(); let sep = ''; if (dk !== lastDay) { lastDay = dk; const dg = c ? digestsOf(c.id)[Engine.ymd(d)] : null; sep = `<div class="day"><time>${esc(fmtDateW(d))}</time></div>` + (dg && ((dg.facts && dg.facts.length) || dg.summary) ? `<details class="day-mem"><summary>📌 ${t('mem_day')} ${dg.facts ? dg.facts.length : ''} <span class="muted">· ${dg.by === 'ai' ? t('mem_ai') : t('mem_basic')}</span></summary><p class="small">${esc(digestLine(dg))}</p><div class="facts">${(dg.facts || []).map(factChip).join('')}</div></details>` : ''); } return sep + bubbleHtml(c, m, lastIn && m.id === lastIn.id); }).join('');
-    shell(`<header class="top chat-bar between" style="flex-wrap:nowrap"><div class="row grow" style="min-width:0;flex-wrap:nowrap"><button class="icon-btn back-btn" type="button" data-go="#/chat" aria-label="${t('back')}">${icon('back')}</button>
+    shell(`<header class="top chat-bar between" style="flex-wrap:nowrap"><div class="row grow" style="min-width:0;flex-wrap:nowrap"><button class="icon-btn back-btn" type="button" data-go="#/chat" aria-label="${t('back')}" title="${esc(({ ko: '목록', zh: '列表', ja: '一覧', vi: 'Danh sách', en: 'List' })[uiLang] || 'List')}">${icon('back')}<span style="font-size:12px;font-weight:600;margin-left:2px">${esc(({ ko: '목록', zh: '列表', ja: '一覧', vi: 'Danh sách', en: 'List' })[uiLang] || 'List')}</span></button>
         ${c ? `${avatar(c)}<div class="grow" style="min-width:0"><h1 class="ellipsis">${appBadge(c.app)} <span lang="${esc(c.lang)}">${esc(c.nickname)}</span></h1><small class="muted ellipsis" style="display:block"><button type="button" class="lang-pair-btn" id="ch-lang" title="${esc(t('lp_title'))}">${esc(t('lang_pair', { a: langUi(myL(c)), b: langUi(c.lang) }))} ▾</button> · ${esc(t('thread_count', { n: ms.length }))}${sharedBadge(c)}</small></div>` : `<h1>${t('chat_none')}</h1>`}</div>
-        <div class="row" style="gap:6px;flex-wrap:nowrap;flex:0 0 auto">${statusBadge(st)}${c && POP ? `<button class="icon-btn" type="button" id="pop-main" title="${esc(t('pop_main'))}" aria-label="${esc(t('pop_main'))}">⤢</button>` : ''}${c && !POP && WIDE.matches ? `<button class="pop-btn" type="button" data-pop="${c.id}" title="${esc(t('pop_open'))}" aria-label="${esc(t('pop_open'))}">↗ ${esc(t('pop_short'))}</button>` : ''}${c && !POP ? `<button class="icon-btn" type="button" data-go="#/coach/${c.id}" aria-label="${t('coach_link')}" title="${esc(t('coach_link'))}">💡</button><button class="icon-btn ${WIDE.matches && chatState.infoOpen ? 'on' : ''}" type="button" ${WIDE.matches ? 'id="ch-info-btn"' : `data-go="#/contact/${c.id}"`} aria-label="${t('contact_info')}" title="${esc(t('contact_info'))}" aria-pressed="${WIDE.matches && !!chatState.infoOpen}">${icon('person')}</button>` : ''}</div></header>
+        <div class="row" style="gap:6px;flex-wrap:nowrap;flex:0 0 auto">${statusBadge(st)}${c && POP ? `<button class="icon-btn" type="button" id="pop-main" title="${esc(t('pop_main'))}" aria-label="${esc(t('pop_main'))}">⤢</button>` : ''}${c && !POP && WIDE.matches ? `<button class="pop-btn" type="button" data-pop="${c.id}" title="${esc(t('pop_open'))}" aria-label="${esc(t('pop_open'))}">↗ ${esc(t('pop_short'))}</button>` : ''}${c && !POP ? `<button class="icon-btn" type="button" data-go="#/contact-edit/${c.id}" aria-label="edit" title="${esc(({ ko: '닉네임·메신저 수정', zh: '编辑', ja: '編集', vi: 'Sửa', en: 'Edit' })[uiLang] || 'Edit')}">✏️</button><button class="icon-btn" type="button" data-go="#/coach/${c.id}" aria-label="${t('coach_link')}" title="${esc(t('coach_link'))}">💡</button><button class="icon-btn ${WIDE.matches && chatState.infoOpen ? 'on' : ''}" type="button" ${WIDE.matches ? 'id="ch-info-btn"' : `data-go="#/contact/${c.id}"`} aria-label="${t('contact_info')}" title="${esc(t('contact_info'))}" aria-pressed="${WIDE.matches && !!chatState.infoOpen}">${icon('person')}</button>` : ''}</div></header>
       <div class="content chat-scroll" style="padding-bottom:12px">
         ${c && (rc.overduePromises.length || rc.upcomingPromises.length) ? `<div class="chat-pins">
           ${rc.upcomingPromises.slice(0, 2).map((p) => `<span class="pin">📅 ${fmtDateW(p.date)} ${esc(p.time || '')} · ${esc(p.title)}${p.place ? ' · ' + esc(p.place) : ''}</span>`).join('')}
@@ -1484,13 +1595,18 @@
         </div>
       </div>
       <div class="dock"><div class="composer" id="composer">
-        ${c ? `<div class="lp-row" id="lp-pop"><label class="lp-f"><span>${t('lp_my')}</span><select class="field sel-sm" id="lp-my">${Object.keys(Engine.LANGS).map((l) => `<option value="${l}" ${l === myL(c) ? 'selected' : ''}>${esc(langName(l))}</option>`).join('')}</select></label><span class="lp-arrow">⇄</span><label class="lp-f"><span>${t('lp_their')}</span><select class="field sel-sm" id="lp-their">${Object.keys(Engine.LANGS).map((l) => `<option value="${l}" ${l === c.lang ? 'selected' : ''}>${esc(langName(l))}</option>`).join('')}</select></label><span class="tiny muted lp-note">${t('lp_note')}</span></div>` : ''}
+        ${c ? (() => {
+          const L3 = ({ ko: ['출발 언어', '받는 언어', '내보내는 언어', '출발 = 내가 쓰는 말 · 받는 = 받은 말을 이 언어로 번역 · 내보내는 = 보낼 말을 이 언어로 번역 (상대가 일본인이라도 한글로 보내려면 내보내는 언어를 한국어로)'], zh: ['我输入的语言', '收到译成', '发出译成', '输入 = 我打字的语言 · 收到 = 把来信译成 · 发出 = 把我的话译成'], ja: ['自分が書く言語', '受信の訳先', '送信の訳先', '自分 = 入力する言語 · 受信 = 届いた言葉の訳先 · 送信 = 送る言葉の訳先'], vi: ['Tôi viết bằng', 'Tin nhận dịch sang', 'Tin gửi dịch sang', 'Tôi viết · tin nhận dịch sang · tin gửi dịch sang'], en: ['I write in', 'Incoming to', 'Outgoing to', 'I write · incoming translated to · outgoing translated to'] })[uiLang] || ['I write in', 'Incoming to', 'Outgoing to', 'I write · incoming to · outgoing to'];
+          const opts = (sel) => Object.keys(Engine.LANGS).map((l) => `<option value="${l}" ${l === sel ? 'selected' : ''}>${esc(langName(l))}</option>`).join('');
+          return `<div class="lp-row lp-row3" id="lp-pop"><label class="lp-f"><span>${esc(L3[0])}</span><select class="field sel-sm" id="lp-my">${opts(myL(c))}</select></label><label class="lp-f"><span>📥 ${esc(L3[1])}</span><select class="field sel-sm" id="lp-recv">${opts(recvL(c))}</select></label><label class="lp-f"><span>📤 ${esc(L3[2])}</span><select class="field sel-sm" id="lp-send">${opts(sendL(c))}</select></label><span class="tiny muted lp-note">${esc(L3[3])}</span></div>`;
+        })() : ''}
         <div class="mode-seg" role="radiogroup" aria-label="${esc(t('dir_label'))}">
-          <button type="button" class="mode-btn mode-in" data-mode="in" role="radio"><span>📥 <b>${t('mode_in')}</b></span><small>${esc(langUi(target))} → ${esc(langUi(myL(c)))}</small></button>
-          <button type="button" class="mode-btn mode-out" data-mode="out" role="radio"><span>📤 <b>${t('mode_out')}</b></span><small>${esc(langUi(myL(c)))} → ${esc(langUi(target))}</small></button>
-          <button type="button" class="mode-btn mode-auto" data-mode="" role="radio">${t('dir_auto')}</button>
+          <button type="button" class="mode-btn mode-in" data-mode="in" role="radio"><span>📥 <b>${t('mode_in')}</b></span><small>${esc(langUi(c ? c.lang : target))} → ${esc(langUi(recvL(c)))}</small></button>
+          <button type="button" class="mode-btn mode-out" data-mode="out" role="radio"><span>📤 <b>${t('mode_out')}</b></span><small>${esc(langUi(myL(c)))} → ${esc(langUi(sendL(c)))}</small></button>
+          ${c && sendL(c) === myL(c) ? '' : `<button type="button" class="mode-btn mode-auto" data-mode="" role="radio">${t('dir_auto')}</button>`}
           <select id="ch-dir" hidden><option value=""></option><option value="in"></option><option value="out"></option></select>
         </div>
+        ${c && sendL(c) === myL(c) ? `<p class="tiny muted" style="margin:3px 2px 0">${esc(({ ko: '같은 언어예요 — 상대 말은 캡처로 넣거나 끝에 \\ 를 붙이면 "받은 말"로 들어가요', zh: '相同语言 — 对方的话用截图，或在末尾加 \\ 即记为"收到的话"', ja: '同じ言語です — 相手の言葉はスクショ、または末尾に \\ を付けると「届いた言葉」になります', vi: 'Cùng ngôn ngữ — tin của đối phương: dán ảnh chụp, hoặc thêm \\ ở cuối để tính là "tin nhận"', en: 'Same language — for their message, paste a screenshot or add \\ at the end to log it as "received"' })[uiLang] || 'Same language — paste a screenshot or add \\ at the end for a received message')}</p>` : ''}
         <span class="badge gray" id="ch-det" hidden>${t('smart_hint')}</span>
         <div class="tools tone-row"><div class="row wrap" style="gap:6px 10px">
           <label class="tiny muted" for="ch-tone">${t('tone_l')}</label><select class="field sel-sm" id="ch-tone">${TONES.map((k) => `<option value="${k}" ${((c && c.tone) || chatState.tone) === k ? 'selected' : ''}>${esc(t('t_' + k))}</option>`).join('')}</select>
@@ -1516,8 +1632,13 @@
     }
     bindChat(c, id, target);
     const th = document.getElementById('thread');
+    // 새 메시지가 늘었거나 · 상대가 바뀌었거나 · 바닥을 보고 있던 경우에만 맨 아래로. 그 외(분석 완료·동기화·번역줄 등 배경 재렌더)는 원래 위치 유지.
+    const _grew = (ms.length > (chatState.cnt[id] || 0)) && chatState.scrollCid === id;
+    const _goBottom = (chatState.scrollCid !== id) || _grew || _wasBottom;
+    chatState.cnt[id] = ms.length;
+    chatState.scrollCid = id;
     if (jump >= 0) setTimeout(() => { const el = document.querySelector(`[data-mid="${r.q.m}"]`); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('hit-flash'); setTimeout(() => el.classList.remove('hit-flash'), 2600); } }, 80);
-    else if (th && th.lastElementChild) requestAnimationFrame(() => { const mn = document.querySelector('.ws-main'); if (mn) mn.scrollTop = mn.scrollHeight; else { window.scrollTo(0, document.documentElement.scrollHeight); } });
+    else if (th && th.lastElementChild) requestAnimationFrame(() => { const mn = document.querySelector('.ws-main'); if (_goBottom) { if (mn) mn.scrollTop = mn.scrollHeight; else window.scrollTo(0, document.documentElement.scrollHeight); } else if (mn) { mn.scrollTop = _scPrev; } else { window.scrollTo(0, _scPrev); } });
   }
 
   /* 화면 언어가 바뀌면 번역 줄도 그 언어로 다시 보여줍니다 (원문은 그대로). */
@@ -1822,12 +1943,18 @@
     return `<div class="wr-box" id="wr-box" role="alert"><p>⚠ ${esc(msg)}</p><div class="row wrap" style="gap:6px"><button class="btn sm" type="button" id="wr-move" data-to="${w.other.id}">${esc(t('wr_move', { other: w.other.nickname }))}</button><button class="btn sm secondary" type="button" id="wr-ok">${esc(t('wr_ok', { room: c.nickname }))}</button></div></div>`;
   }
 
+  // 끝에 역슬래시(\)가 있으면 "받은 말" 표시 (같은 언어 구분용). 저장·번역 전 stripInMark로 제거.
+  function hasInMark(text) { return /\\\s*$/.test(String(text || '')); }
+  function stripInMark(text) { return String(text || '').replace(/\\+\s*$/, '').replace(/\s+$/, ''); }
   function detectDir(text, override, c) {
     if (override) return override;
     if (!text.trim()) return null;
-    const my = myL(c), their = c ? c.lang : null, d = Engine.detect(text);
-    if (their && their === my) return 'out';
-    if (their && d === their) return 'in';
+    const my = myL(c), their = c ? c.lang : null;
+    // 같은 언어(한↔한 등): 자동 구분 불가 → 끝에 \ 있으면 받은 말, 아니면 내 답장. (캡처/스크린샷은 호출부에서 dirOverride='in')
+    if (c && sendL(c) === my) { return hasInMark(text) ? 'in' : 'out'; }
+    const d = Engine.detect(text, their);
+    if (their && d === their && their !== my) return 'in';
+    if (their && their === my) return d === my ? 'out' : 'in';
     return d === my ? 'out' : 'in';
   }
 
@@ -1840,14 +1967,15 @@
     const refreshDet = () => {
       const d = detectDir(input.value, chatState.dirOverride, c);
       chatState.draft[id] = input.value;
-      sendBtn.textContent = d === 'in' ? t('btn_in') : (c && c.lang === myL(c) ? t('copy_lang', { lang: langUi(target) }) : t('btn_out', { lang: langUi(target) }));
+      const sTgt = c ? sendL(c) : target; const sameLang = c && sTgt === myL(c); const inLang = c ? c.lang : target;
+      sendBtn.textContent = d === 'in' ? t('btn_in') : (sameLang ? t('copy_lang', { lang: langUi(sTgt) }) : t('btn_out', { lang: langUi(sTgt) }));
       const who = c ? c.nickname : t('chat_none'); const lab = document.getElementById('ch-input-l'); const comp = document.getElementById('composer');
       const ov = chatState.dirOverride || '';
       document.querySelectorAll('.mode-btn').forEach((b) => { const on = b.dataset.mode === ov; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); b.classList.toggle('detected', !ov && !!d && b.dataset.mode === d); });
-      const shown = d || (c && c.lang === myL(c) ? 'out' : '');
+      const shown = d || (sameLang ? 'out' : '');
       if (comp) { comp.classList.toggle('is-in', shown === 'in'); comp.classList.toggle('is-out', shown === 'out'); }
-      if (lab) lab.textContent = shown === 'in' ? t('lbl_in', { who, lang: langUi(target) }) : shown === 'out' ? t(c && c.lang === myL(c) ? 'lbl_out_same' : 'lbl_out', { who, my: langUi(myL(c)), lang: langUi(target) }) : t('lbl_auto', { who });
-      input.placeholder = shown === 'in' ? t('ph_in', { lang: langUi(target) }) : shown === 'out' ? t('ph_out', { my: langUi(myL(c)) }) : t('smart_ph');
+      if (lab) lab.textContent = shown === 'in' ? t('lbl_in', { who, lang: langUi(inLang) }) : shown === 'out' ? t(sameLang ? 'lbl_out_same' : 'lbl_out', { who, my: langUi(myL(c)), lang: langUi(sTgt) }) : t('lbl_auto', { who });
+      input.placeholder = shown === 'in' ? t('ph_in', { lang: langUi(inLang) }) : shown === 'out' ? t('ph_out', { my: langUi(myL(c)) }) : t('smart_ph');
       if (!d) { det.textContent = t('smart_hint'); det.className = 'badge gray'; return; }
       det.textContent = (d === 'in' ? '⬅ ' + t('det_in') + ' · ' + langName(Engine.detect(input.value)) : '➡ ' + t('det_out') + ' → ' + langName(target));
       det.className = 'badge ' + (d === 'in' ? 'lilac' : '');
@@ -1859,8 +1987,19 @@
     document.querySelectorAll('.mode-btn').forEach((b) => b.addEventListener('click', () => { dsel.value = b.dataset.mode; chatState.dirOverride = b.dataset.mode || null; refreshDet(); input.focus(); }));
     const lpb = document.getElementById('ch-lang'), lpp = document.getElementById('lp-pop');
     if (lpb && lpp) lpb.addEventListener('click', () => { lpp.classList.toggle('open'); lpp.classList.add('flash'); document.getElementById('lp-my').focus(); setTimeout(() => lpp.classList.remove('flash'), 900); });
-    const lpSave = () => { const th = document.getElementById('lp-their').value, my = document.getElementById('lp-my').value; Store.updateContact(c.id, { lang: th, myLang: '' }); const u0 = Store.me(); if (my !== uiLang && UI_LANGS.includes(my)) { uiLang = my; u0.lang = my; Store.save(); } else if (my !== uiLang) { Store.updateContact(c.id, { myLang: my }); } toast(t('lp_saved', { a: langUi(my), b: langUi(th) })); render(); setTimeout(() => { try { runDigests(); } catch (x) {} }, 300); };
-    ['lp-my', 'lp-their'].forEach((k) => { const el = document.getElementById(k); if (el) el.addEventListener('change', lpSave); });
+    const lpSave = () => {
+      const my = document.getElementById('lp-my').value;
+      const recv = (document.getElementById('lp-recv') || {}).value || my;
+      const send = (document.getElementById('lp-send') || {}).value || c.lang;
+      const patch = { recvLang: recv, sendLang: send };
+      const u0 = Store.me();
+      if (my !== uiLang && UI_LANGS.includes(my)) { uiLang = my; u0.lang = my; patch.myLang = ''; Store.save(); }
+      else { patch.myLang = (my === uiLang) ? '' : my; }
+      Store.updateContact(c.id, patch);
+      toast(t('lp_saved', { a: langUi(recv), b: langUi(send) }));
+      render(); setTimeout(() => { try { runDigests(); } catch (x) {} }, 300);
+    };
+    ['lp-my', 'lp-recv', 'lp-send'].forEach((k) => { const el = document.getElementById(k); if (el) el.addEventListener('change', lpSave); });
     const tsel = document.getElementById('ch-tone'), esel = document.getElementById('ch-emoji');
     tsel.addEventListener('change', () => { chatState.tone = tsel.value; if (c) { Store.updateContact(c.id, { tone: tsel.value }); } });
     esel.addEventListener('change', () => { chatState.emoji = esel.value; if (c) { Store.updateContact(c.id, { emoji: esel.value }); } });
@@ -1876,10 +2015,12 @@
     comp.addEventListener('dragleave', () => comp.classList.remove('drop'));
     comp.addEventListener('drop', (e) => { e.preventDefault(); comp.classList.remove('drop'); const f = [...(e.dataTransfer.files || [])].find((x) => x.type.startsWith('image/')); if (f) handleImage(f); });
     document.getElementById('ch-send').addEventListener('click', async (ev) => {
-      const text = input.value.trim(); if (!text) { input.focus(); return; }
+      let text = input.value.trim(); if (!text) { input.focus(); return; }
       if (Engine.isJunk(text)) { toast(t('junk_input')); input.focus(); return; }
       chatState.moveDir = null;
       const d = detectDir(text, chatState.dirOverride, c);
+      // 같은 언어에서 끝의 \ 는 "받은 말" 표시였으니 저장 전 제거
+      if (hasInMark(text)) text = stripInMark(text);
       if (chatState.wrOk !== text) {
         const w = wrongRoom(c, text, d);
         if (w) {
@@ -1900,8 +2041,8 @@
           if (msg) { msg.analysis = slimAnalysis(res); Store.save(); Object.keys(chatState.open).forEach((k) => { chatState.open[k] = false; }); chatState.open[msg.id] = true; }
         } else {
           const pr = chatState.prepared[id];
-          const tctx = toneCtx(c); const r2 = pr && pr.meaning === text ? { text: applyEmoji(pr.text, tctx) } : await tr(text, target, myL(c), tctx); if (!Engine.aiConfig().key) r2.text = applyEmoji(r2.text, tctx);
-          const m = Store.addMessage({ contactId: c ? c.id : null, dir: 'out', text, lang: myL(c), translation: r2.text, trLang: target, source: pr && pr.meaning === text ? 'reply' : 'write', replyTo: pr && pr.meaning === text ? pr.mid : undefined });
+          const sTgt = sendL(c); const tctx = toneCtx(c); const r2 = pr && pr.meaning === text ? { text: applyEmoji(pr.text, tctx) } : await tr(text, sTgt, myL(c), tctx); if (!Engine.aiConfig().key) r2.text = applyEmoji(r2.text, tctx);
+          const m = Store.addMessage({ contactId: c ? c.id : null, dir: 'out', text, lang: myL(c), translation: r2.text, trLang: sTgt, source: pr && pr.meaning === text ? 'reply' : 'write', replyTo: pr && pr.meaning === text ? pr.mid : undefined });
           if (pr && pr.meaning === text) { const om = Store.me().messages.find((x) => x.id === pr.mid); if (om) om.chosen = pr.text; }
           delete chatState.prepared[id];
           await copyText(r2.text);
@@ -2808,6 +2949,7 @@
         <div class="card stack-sm">
           <h2>${t('set_notif')}</h2>
           ${[['promise', t('promise')], ['anniv', t('anniv_title')], ['unanswered', t('unanswered_from')]].map(([k, l]) => `<label class="inline-input"><input type="checkbox" data-n="${k}" ${u.settings.notif[k] !== false ? 'checked' : ''}> ${esc(l)}</label>`).join('')}
+          <label class="inline-input"><input type="checkbox" data-n="sound" ${u.settings.notif.sound === true ? 'checked' : ''}> ${esc(({ ko: '새 메시지 알림음', zh: '新消息提示音', ja: '新着メッセージの通知音', vi: 'Âm báo tin nhắn mới', en: 'New-message alert sound' })[uiLang] || 'New-message alert sound')}</label>
           <button class="btn subtle full" type="button" id="st-push">${icon('bell')} ${t('notif_enable')}</button>
         </div>
         <div class="card stack-sm">

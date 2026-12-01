@@ -93,7 +93,7 @@ svg { display: block; }
     box-shadow: var(--shadow);
   }
 }
-body.is-admin .app { width: 100%; max-width: none; background: var(--surface); }
+body.is-admin .app { width: 100%; max-width: none; background: var(--surface); height: 100vh; overflow-y: auto; }
 .screen { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
 .scroll { flex: 1 1 auto; }
 
