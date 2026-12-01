@@ -1,0 +1,1 @@
+window.LM_CONFIG={supabaseUrl:"",supabaseAnonKey:""},function(){var a=window.LM_CONFIG;if(a.supabaseUrl&&a.supabaseAnonKey)try{JSON.parse(localStorage.getItem("lm_sync")||"{}").url||localStorage.setItem("lm_sync",JSON.stringify({url:a.supabaseUrl,key:a.supabaseAnonKey}))}catch(a){}}();
